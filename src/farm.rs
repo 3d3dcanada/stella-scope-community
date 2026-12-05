@@ -181,10 +181,6 @@ fn machine_id() -> Option<String> {
         .find_map(|p| fs::read_to_string(p).ok().filter(|t| t.trim().len() >= 16))
 }
 
-/// The loopback port whose listener is the machine-wide lock (the owner 2026-11-14: two copies on one computer must not each run five
-/// printers). `main` holds it for the life of a live service; a second live copy cannot take it and does not start.
-#[cfg(not(feature = "test-machine-lock"))]
-pub const MACHINE_LOCK_PORT: u16 = 47419;
 /// A test build's own lock (Cargo.toml `test-machine-lock`), so it runs beside the owner's service and never takes his port.
 #[cfg(feature = "test-machine-lock")]
 pub const MACHINE_LOCK_PORT: u16 = 47429;
