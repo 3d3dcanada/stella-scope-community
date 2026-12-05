@@ -1,0 +1,52 @@
+Stella Scope 0.6.4 
+================================
+
+Linux (Debian/Ubuntu .deb). Check the file against SHA256SUMS on the download page.
+
+What is new
+-----------
+- Hear about new versions. The first time it starts, Stella Scope asks whether it may look for a new
+  version once a day. It asks GitHub for the newest release and sends nothing else. A newer version is
+  one quiet line with a link; nothing is downloaded or installed by itself. Change it any time in Help.
+- The window always fills in. If Stella Scope is slow to answer, or part of the page does not load, the
+  window says so in a plain sentence and tries again by itself, with a Try again button.
+- A printer that is switched off shows as off, with how long ago it was last heard, on its page, its farm
+  tile and the phone. Old readings are not shown, and it never says "printing".
+- A printer that moved to a new address: press Look for it. Stella Scope asks before it searches your
+  network, shows the new address it found, and saves it only when you press again.
+- Adding a printer that does not connect now says what to check: the brand, the port, the key or the
+  password.
+- Choose a printer's 3D model from its page: Change model, or Choose a model when it has none. Not now
+  hides the question for that printer.
+- Feedback has two more links: Report a problem on GitHub, and See what is planned.
+
+What was fixed
+--------------
+- A heater left on is still turned off after its time, but never while a print is running or paused: the
+  print keeps its heat.
+- The printer's page said "Levelling the gantry" during a print when a levelling command had been sent and
+  refused. It now says printing.
+- The command-line demo (stella-scope --demo) levelled its gantry in the middle of its print. It now
+  levels only while its printer is not printing.
+- A cancelled print kept "0 %" in the recordings. It now keeps how far it got.
+- A false "printer offline" line at every start is gone.
+- Timeline, Alerts and Health speak plain words, and driver notes are not raised as warnings.
+- A replay fills in its dials and position, and its Camera page says a recording keeps no camera picture.
+- Assembly says what is missing and offers the button to get it, instead of "No models in the library".
+- A printer that cannot be reached writes one or two lines in the service log, not a line every few seconds.
+- Labels wrap on a phone and the empty-stage words sit below the alert card.
+
+What is not supported
+---------------------
+- Bambu Lab and OctoPrint printers.
+- Multi-material units (MMU, ERCF / Enraged Rabbit Carrot Feeder, Happy Hare) and tool-changer index control are
+  planned for a future update.
+- iPhone: there is no iPhone app yet.
+- The failure watch (spaghetti detection from the camera): coming soon, not part of this version.
+- macOS: coming soon.
+
+Your data
+---------
+Recordings, timelapses, reports and settings stay on your computer. Stella Scope sends three things, each
+only by your choice: a feedback message you write and press Send on; the once-a-day question to GitHub for
+the newest version, if you said yes; and the download of a 3D model you ask for.

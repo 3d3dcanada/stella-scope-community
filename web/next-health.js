@@ -8,6 +8,14 @@ import {pageCtx,ledscope} from './next-pages.js';
 export function beltWord(s){if(!Number.isFinite(s))return ['—','',''];return s>=0.95?['Matched','ok','The two belts answer alike.']:s>=0.85?['Close','warn','A little apart: check the tension of both belts.']:['Apart','alarm','The belts answer differently: tension them to match.'];}
 // a resonance that falls more than 5 % from its first measured value is a belt going slack (or a frame that moved)
 export function peakWord(first,last){if(!Number.isFinite(first)||!Number.isFinite(last)||first<=0)return ['—',''];const d=(last/first-1)*100;return Math.abs(d)<5?[`steady (${d>=0?'+':''}${d.toFixed(1)} %)`,'ok']:d<0?[`down ${Math.abs(d).toFixed(1)} %: check the belt`,'warn']:[`up ${d.toFixed(1)} %`,'ok'];}
+// Stella's replay showed "813 warnings: ola, olb" in red on four motors. An open-load flag alone is what the
+// recorder itself calls usually harmless at standstill or slow moves (src/collector.rs driver_message), so it is counted and said in
+// words, not raised; any other flag is a warning, named in words.
+const FLAG_WORDS={ola:'open load',olb:'open load',s2ga:'short to ground',s2gb:'short to ground',s2vsa:'short to supply',s2vsb:'short to supply',ot:'over temperature',otpw:'over temperature warning',t120:'hot',t143:'hot',t150:'hot',t157:'hot',uv_cp:'charge pump undervoltage',drv_err:'driver error'};
+export function motorWord(m){const flags=m.flag_events||0,seen=(m.flags_seen||[]).map(f=>String(f).toLowerCase()),drift=Number(m.drift),words=[...new Set(seen.map(f=>FLAG_WORDS[f]||f))].join(', ');
+ if(flags&&seen.some(f=>f!=='ola'&&f!=='olb'))return [`${flags} driver warning${flags===1?'':'s'}: ${words}`,'alarm'];
+ if(flags)return [`${flags} open-load note${flags===1?'':'s'}, usually harmless at standstill`,''];
+ return Math.abs(drift)>=4?[`working ${drift>0?'harder':'less'} than before`,'warn']:['steady','ok'];}
 export function heaterWord(pct){if(!Number.isFinite(pct))return ['—',''];return pct>-15?[`as usual (${pct>=0?'+':''}${pct.toFixed(0)} %)`,'ok']:[`${Math.abs(pct).toFixed(0)} % slower than usual: check the heater and thermistor`,'warn'];}
 
 // a small line of values over time, oldest to newest
@@ -43,9 +51,8 @@ export function pageHealth(){const ctx=pageCtx();if(!ctx)return;
   fetch('/api/history/motor-drift?limit=500',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(d=>{motors.replaceChildren();const ms=d?.motors||[];
    if(!ms.length){if(!currents())motors.append(el('p','nx-note','No motor driver readings recorded: this printer\'s drivers do not report them.'));return;}
    const seen=ms.filter(m=>(m.samples||0)>0||(m.flag_events||0)>0);if(!seen.length){if(!currents())motors.append(el('p','nx-note','No motor driver readings recorded yet: they appear once the printer has moved with its drivers reporting.'));return;}
-   for(const m of seen){const flags=m.flag_events||0,drift=Number(m.drift),tone=flags?'alarm':Math.abs(drift)>=4?'warn':'ok';
-    const word=flags?`${flags} warning${flags===1?'':'s'}${m.flags_seen?.length?': '+m.flags_seen.join(', '):''}`:Math.abs(drift)>=4?`working ${drift>0?'harder':'less'} than before`:'steady';
-    motors.append(card((m.label||m.motor||'').toUpperCase(),Number.isFinite(m.last?.cs_actual)?`${m.last.cs_actual} / 31`:'—',word,tone,`Current scaling ${m.min_cs_actual??'—'} to ${m.max_cs_actual??'—'} over ${m.samples} readings${Number.isFinite(drift)?`, ${drift>=0?'+':''}${drift} since the first`:''}.`,[m.first?.cs_actual,m.min_cs_actual,m.max_cs_actual,m.last?.cs_actual].filter(Number.isFinite),{lo:0,hi:31}));}
+   for(const m of seen){const drift=Number(m.drift),[word,tone]=motorWord(m);
+    motors.append(card((m.label||m.motor||'').toUpperCase(),Number.isFinite(m.last?.cs_actual)?`${m.last.cs_actual} / 31`:'—',word,tone,`Current scaling ${m.min_cs_actual??'—'} to ${m.max_cs_actual??'—'} over ${m.samples} reading${m.samples===1?'':'s'}${Number.isFinite(drift)?`, ${drift>=0?'+':''}${drift} since the first`:''}.`,[m.first?.cs_actual,m.min_cs_actual,m.max_cs_actual,m.last?.cs_actual].filter(Number.isFinite),{lo:0,hi:31}));}
   }).catch(()=>{motors.replaceChildren(el('p','nx-note','The motor readings are not available.'));});
   // heaters: how fast each heats up, each time, against its own usual
   fetch('/api/history/thermal?limit=200',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(d=>{heat.replaceChildren();const ss=d?.sessions||[],dr=d?.drift||{};

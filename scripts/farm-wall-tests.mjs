@@ -98,6 +98,12 @@ test('search: every word must match something about the printer',()=>{
  assert.ok(!matchesQuery(P('r','idle',{driver:'prusalink'}),'idle','demo'),'only demo printers say demo');
 });
 
+test('actionsFor offers Look for it on a saved printer that is off, and only there',()=>{
+ assert.ok(actionsFor(P('a','offline',{driver:'moonraker'}),{canManage:true}).find);
+ assert.ok(!actionsFor(P('a','offline',{driver:'demo'}),{canManage:true}).find,'a demo printer has no address');
+ assert.ok(!actionsFor(P('a','offline',{driver:'prusalink',needs_login:true}),{canManage:true}).find,'a printer that needs its login is not lost');
+ assert.ok(!actionsFor(P('a','offline',{driver:'moonraker'}),{canManage:false}).find,'only where printers can be changed');
+ assert.ok(!actionsFor(P('a','idle',{driver:'moonraker'}),{canManage:true}).find);});
 test('actionsFor offers only what the printer can do now',()=>{
  const caps=KLIPPER_CAPS;
  assert.deepEqual(Object.entries(actionsFor(P('a','printing',{capabilities:caps}))).filter(([,v])=>v).map(([k])=>k),['pause','stop']);
@@ -208,3 +214,7 @@ test('the wall\'s scripts parse as modules',()=>{
   const r=spawnSync(process.execPath,['--input-type=module','--check'],{input:readFileSync(new URL('../web/'+f,import.meta.url))});
   assert.equal(r.status,0,f+': '+String(r.stderr).split('\n').slice(0,4).join(' '));}
 });
+// a printer that is off is not offered Plate cleared, even when its queue waits for a clear plate
+test('actionsFor offers no Plate cleared on a printer that is off',()=>{
+ assert.ok(actionsFor(P('a','finished',{capabilities:KLIPPER_CAPS}),{qon:true,qi:{awaiting_clear:true}}).clear);
+ assert.ok(!actionsFor(P('a','offline',{capabilities:KLIPPER_CAPS}),{qon:true,qi:{awaiting_clear:true}}).clear);});

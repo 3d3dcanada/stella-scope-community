@@ -60,7 +60,7 @@ Where a crate offers a choice ("MIT OR Apache-2.0") Stella Scope takes the permi
 | png | 0.18.1 | MIT OR Apache-2.0 |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
 | pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 |
-| qrcode | 0.14.1 | MIT OR Apache-2.0 |
+| qrcode | 0.15.0 | MIT OR Apache-2.0 |
 | quote | 1.0.47 | MIT OR Apache-2.0 |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
@@ -73,7 +73,7 @@ Where a crate offers a choice ("MIT OR Apache-2.0") Stella Scope takes the permi
 | serde | 1.0.229 | MIT OR Apache-2.0 |
 | serde_core | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |
-| serde_json | 1.0.151 | MIT OR Apache-2.0 |
+| serde_json | 1.0.154 | MIT OR Apache-2.0 |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |
 | shlex | 2.0.1 | MIT OR Apache-2.0 |
 | signature | 2.2.0 | Apache-2.0 OR MIT |
@@ -85,8 +85,8 @@ Where a crate offers a choice ("MIT OR Apache-2.0") Stella Scope takes the permi
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | untrusted | 0.9.0 | ISC |
-| ureq | 3.4.2 | MIT OR Apache-2.0 |
-| ureq-proto | 0.6.3 | MIT OR Apache-2.0 |
+| ureq | 3.5.2 | MIT OR Apache-2.0 |
+| ureq-proto | 0.7.1 | MIT OR Apache-2.0 |
 | utf8-zero | 0.8.1 | MIT OR Apache-2.0 |
 | vcpkg | 0.2.15 | MIT/Apache-2.0 |
 | version_check | 0.9.5 | MIT/Apache-2.0 |

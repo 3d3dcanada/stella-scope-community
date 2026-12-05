@@ -170,6 +170,25 @@ pub fn request_reconnect(url: &str) -> bool {
     true
 }
 
+/// a printer that is off was one journal line every 5 s (172 in a quarter of an hour on 2026-12-02, and
+/// nothing else). The push connection now says once, the first time it fails, that it is not there and that the printer is read by
+/// asking instead (true whether the printer is off or only offers no push, as a bridge may). Whether the printer itself answers is said
+/// by the collector, once when it goes and once when it is back. The push connection is still tried every 5 s.
+#[derive(Default)]
+struct Outage {
+    said: bool,
+}
+
+impl Outage {
+    /// The line for a failed push connection: only the first failure of this run has one.
+    fn failed(&mut self, id: &str, e: &str) -> Option<String> {
+        if std::mem::replace(&mut self.said, true) {
+            return None;
+        }
+        Some(format!("websocket push source ({id}): no push connection ({e}); the printer is read by asking it instead, the push connection is tried again every 5 s, and this is said only once"))
+    }
+}
+
 /// `stop` ends the source (a printer removed from the farm): the thread leaves at its next tick.
 pub fn spawn(cfg: &Config, stop: &Arc<AtomicBool>) -> Receiver<WsEvent> {
     // Bounded (round-4 item 4): a wedged collector cannot grow this queue forever —
@@ -180,6 +199,7 @@ pub fn spawn(cfg: &Config, stop: &Arc<AtomicBool>) -> Receiver<WsEvent> {
     f.running.store(true, Ordering::Relaxed);
     let stop = stop.clone();
     std::thread::spawn(move || {
+        let mut outage = Outage::default();
         // Reconnect forever; the safe failure direction is the collector's HTTP poll fallback.
         while !stop.load(Ordering::Relaxed) {
             match run_connection(&cfg, &tx, &f, &stop) {
@@ -191,8 +211,9 @@ pub fn spawn(cfg: &Config, stop: &Arc<AtomicBool>) -> Receiver<WsEvent> {
                         break;
                     }
                     let _ = tx.send(WsEvent::Sample(Value::Null)); // probe: let the collector see silence
-                    eprintln!("websocket push source ({}): {e}", cfg.printer_id);
-                    // observable, one line per 5 s retry
+                    if let Some(line) = outage.failed(&cfg.printer_id, &e) {
+                        eprintln!("{line}");
+                    }
                 }
             }
             for _ in 0..50 {
@@ -328,6 +349,29 @@ fn run_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the push connection's failure is said once per run, in words that are true whether the printer is off
+    /// or only offers no push; whether the printer answers is the collector's line (`collector::Reach`).
+    #[test]
+    fn a_failed_push_connection_is_said_once() {
+        let mut o = Outage::default();
+        let first = o
+            .failed("kobra-x", "websocket connect failed: Connection refused")
+            .unwrap();
+        assert!(
+            first.contains("kobra-x")
+                && first.contains("no push connection")
+                && first.contains("Connection refused")
+                && first.contains("read by asking it instead")
+        );
+        assert!(
+            !first.contains("not answering"),
+            "it does not say the printer is off"
+        );
+        for _ in 0..720 {
+            assert_eq!(o.failed("kobra-x", "websocket upgrade refused"), None);
+        }
+    }
     #[test]
     fn host_port_parses_plain_host_and_port() {
         let cfg = Config {

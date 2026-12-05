@@ -13,7 +13,7 @@
 import {el,icon,loadSprite,initTips,button,busy,toast,openModal,openSheet,closeSheet,tip,openRadial,segmented,lookPanel} from './next-ui.js';
 import {control,key,CONTROLS} from './next-control.js';
 import {fileTitle,noPrinterYet} from './next-core.js';
-import {sheetPrinters,sheetAddPrinter,licenceState,licenceEntry,licenceDismissed,dismissLicence,demoFarmAdd,swatches,ACCENTS,plainDetail} from './next-farm.js';
+import {sheetPrinters,sheetAddPrinter,findAgain,licenceState,licenceEntry,licenceDismissed,dismissLicence,demoFarmAdd,swatches,ACCENTS,plainDetail} from './next-farm.js';
 import {sheetQueue,plateCleared,startNext} from './next-queue.js';
 import {sheetFeedback} from './next-feedback.js';
 import {modelsSheet} from './next-models.js';
@@ -22,6 +22,7 @@ import {startPops,camerasView,sheetSpools,sheetAnalytics,sheetBackup,sheetSlicer
 import {lookOf,modelLine,WORD,CHIP,ICON,sortPrinters,inFilter,matchesQuery,filterOptions,counts,actionsFor,SORTS,budget3d,plan3d,headerKey,ringWord,bigWord,spoolLine,tvLayout,heatOf} from './farm-wall.js';
 import {modelsBanner,modelStatus,tileModelPanel,demoLicenceLine,sheetAbout} from './next-getmodels.js';
 import {startTour,maybeTour} from './next-tour.js';
+import {versionWelcome,versionLine} from './next-version.js';
 
 const $=id=>document.getElementById(id);
 const SVG='http://www.w3.org/2000/svg',C=2*Math.PI*44;
@@ -134,7 +135,7 @@ function build(p){
  const nocam=el('div','fm-nocam'),ring=el('div','fm-ring'),num=el('span'),numMain=el('b'),numSub=el('small');num.append(numMain,numSub);ring.append(svgRing(),num);
  const nt=el('div','fm-nocam-text'),ntB=el('b'),ntS=el('small');nt.append(ntB,ntS);nocam.append(ring,nt);
  const demo=el('span','fm-demo','DEMO');demo.title='A simulated printer. Nothing real is printing.';demo.hidden=true;
- const mdl=tileModelPanel({token:()=>farmToken});   // what is happening to this tile's 3D model (getting it, failed, not asked for yet)
+ const mdl=tileModelPanel({token:()=>farmToken,choose:()=>modelsSheet({token:farmToken,pick:t.p})});   // what is happening to this tile's 3D model (getting it, failed, not asked for yet)
  const over=el('div','fm-over'),overL=el('span'),overR=el('span'),overRb=el('b'),overRc=el('i','fm-clk');overR.append(overRb,overRc);over.append(overL,overR);media.append(cam,still,nocam,m3d,over,demo,mdl.el);
  // the nozzle, the bed and the progress are LED gauges from the control kit. At rest they only read (a press on them grows the tile); on the grown tile the
  // nozzle and the bed are live: hold and turn, and the target is sent once when the hand lets go (sendHeat). The progress gauge never takes a hand.
@@ -160,11 +161,12 @@ function build(p){
  const power=sq('power','Power','Power','The smart plug this printer is on: its power draw, and switching it on or off after you confirm.',()=>confirmPower(t.p));
  const clear=sq('check','Plate cleared','Plate cleared','Says the plate is empty. The camera checks it first, then the next file can start.',()=>plateCleared({id:t.p.id,name:t.p.name},{after:refresh}),'primary');
  const next=sq('play','Start next','Start the next file','Sends the next queued file that fits this printer and starts it, after the plate check.',()=>startNext({id:t.p.id,name:t.p.name},{after:refresh}),'primary');
+ const findK=sq('search','Look for it','Look for it on the network','It is not answering at its address. Asks the devices on its network who they are (it only reads) and offers it if it moved.',()=>findAgain(t.p,{after:refresh}));
  // the owner 2026-10-24: the card has a quick HEAT (your materials on a wheel) and COOL, and its colour is yours to choose.
  const heatK=sq('heat','Heat','Heat','Your materials on a wheel: pick one and both heaters go to its temperatures.',()=>quickHeat(t.p,heatK.el)),coolK=sq('cool','Cool','Cool','Both heaters off on this printer.',async()=>{if(await sendHeat(t.p,'extruder',0))await sendHeat(t.p,'heater_bed',0);});
- for(const [k,a] of [[open,'open'],[pause,'pause'],[resume,'resume'],[stop,'stop'],[power,'power'],[clear,'clear'],[next,'next'],[heatK,'heat'],[coolK,'cool']])k.el.dataset.act=a;
- power.el.hidden=clear.el.hidden=next.el.hidden=true;
- act.append(clear.el,next.el,heatK.el,coolK.el,pause.el,resume.el,stop.el,power.el,open.el);
+ for(const [k,a] of [[open,'open'],[pause,'pause'],[resume,'resume'],[stop,'stop'],[power,'power'],[clear,'clear'],[next,'next'],[findK,'find'],[heatK,'heat'],[coolK,'cool']])k.el.dataset.act=a;
+ power.el.hidden=clear.el.hidden=next.el.hidden=findK.el.hidden=true;
+ act.append(clear.el,next.el,findK.el,heatK.el,coolK.el,pause.el,resume.el,stop.el,power.el,open.el);
  // the owner 2026-10-24: "These panels should be rather customizable." Its colour (kept on the printer), what the tile shows and whether it stands first
  // (kept on this device: another screen may want its own wall).
  const look=el('div','fm-look'),pr=prefOf(p.id);
@@ -180,7 +182,7 @@ function build(p){
  inst.append(act,look);root.append(head,media,inst);
  root.tabIndex=-1;
  watch.observe(root);
- Object.assign(t,{mdl,root,head,dot,link,sub,bank,line,chip,chipIco,chipTxt,cam,still,m3d,ringV:ring.querySelector('.v'),numMain,numSub,ntB,ntS,overL,overRb,overRc,overR,demo,media,heat,gN:gN.g,gB:gB.g,gP:gP.g,cN:gN.cell,cB:gB.cell,cP:gP.cell,job,thumb,jb,js,temps,sp,pw,pctEl,eta,barFill,act,open:open.el,pause:pause.el,resume:resume.el,stop:stop.el,power:power.el,clear:clear.el,next:next.el,etaT,etaC});
+ Object.assign(t,{mdl,root,head,dot,link,sub,bank,line,chip,chipIco,chipTxt,cam,still,m3d,ringV:ring.querySelector('.v'),numMain,numSub,ntB,ntS,overL,overRb,overRc,overR,demo,media,heat,gN:gN.g,gB:gB.g,gP:gP.g,cN:gN.cell,cB:gB.cell,cP:gP.cell,job,thumb,jb,js,temps,sp,pw,pctEl,eta,barFill,act,open:open.el,pause:pause.el,resume:resume.el,stop:stop.el,power:power.el,clear:clear.el,next:next.el,find:findK.el,heatKey:heatK.el,coolKey:coolK.el,etaT,etaC});
  return t;}
 // A heat gauge was let go: send the new target once. A refusal puts the gauge back to what the printer says.
 // The kit's dial runs to 300 for the nozzle; the service takes 290 at most (the printer page's own limit), so a turn past it is sent as 290 and the gauge says so.
@@ -277,7 +279,9 @@ r.toggleAttribute('data-cancelled',cancelled);r.toggleAttribute('data-demo',p.dr
  // the loaded spool : its colour, material and what is left
  const s=p.spool;t.sp.hidden=!s;if(s){t.sp.style.setProperty('--sc',s.colour||'#9AA4B2');t.sp.textContent=spoolLine(s);t.sp.toggleAttribute('data-low',!!s.low);t.sp.title=s.name||'';}
  // actions: only what this printer can do and this moment allows
- t.pause.hidden=!act.pause;t.resume.hidden=!act.resume;t.stop.hidden=!act.stop;t.clear.hidden=!act.clear;t.next.hidden=!act.next;
+ t.pause.hidden=!act.pause;t.resume.hidden=!act.resume;t.stop.hidden=!act.stop;t.clear.hidden=!act.clear;t.next.hidden=!act.next;t.find.hidden=!act.find;
+ // a printer that is off cannot heat or cool; its grown tile offered both, and a press could only fail
+ t.heatKey.hidden=t.coolKey.hidden=p.state==='offline';
  if(!t.next.hidden){t.next.dataset.tipDoes=`Sends ${nextTitle||'the next file'} and starts it, after the plate check.`;}
  t.resume.dataset.kind='primary';
  t.media.tabIndex=t.root.dataset.cam==='on'?0:-1;
@@ -443,7 +447,7 @@ setInterval(()=>{if(!document.hidden)poseTicker();},800);
 document.addEventListener('stella-model-status',e=>{
  for(const t of tiles.values()){
   const st=modelStatus(e.detail,t.p.id),pending=!!st&&(st.state==='getting'||st.state==='waiting');
-  t.mdl.set(st);
+  t.mdl.set(st||(!t.p.cad_model&&!t.p.scene_model?{state:'none'}:null));   // a printer with no model at all says so
   if(t.mdlPending&&!pending&&!st){t.noModelUntil=0;if(t.v3==='live')stop3d(t,false);manage3d();}
   t.mdlPending=pending;}});
 // New model files landed (next-getmodels.js): tiles that had none may draw now, and a live tile lets its view go so the wall's budget builds it again with the new parts.
@@ -685,8 +689,10 @@ const stickyH=()=>{const s=document.querySelector('.fm-sticky');if(!s)return;con
   const dy=scrollY-lastY;lastY=scrollY;const driven=Date.now()-inputAt<500;
   if(driven&&!stuck()&&scrollY>innerHeight*1.2&&dy<-6){up.hidden=false;clearTimeout(upTimer);upTimer=setTimeout(()=>{up.hidden=true;},2800);}else if(scrollY<innerHeight*1.2||dy>6){up.hidden=true;}});},{passive:true});
  await refresh();stills();stickyH();
+ window.stellaStarted?.();   // the start watch (web/start-watch.js) stands down
  // the first start shows the walkthrough once (web/next-tour.js); never on the wall screen, which has no buttons
- if(!tv)setTimeout(()=>maybeTour('farm'),1200);
+ // the version pop-up first (once, and after an update), then the walkthrough; a newer version is one quiet line
+ if(!tv)setTimeout(()=>{versionWelcome().then(()=>maybeTour('farm'));versionLine($('fm-version'),'nx-vline fm-licence nx-glass');},1200);
  setInterval(()=>{if(!document.hidden)refresh();},2000);
  setInterval(stills,4000);setTimeout(stills,1500);
  document.addEventListener('visibilitychange',()=>{if(document.hidden)allocate();else{refresh();stills();}});

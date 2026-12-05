@@ -1527,13 +1527,25 @@ pub struct Service {
     /// cannot be opened (a brand not built yet) can do nothing rather than fall back to Moonraker.
     caps: Capabilities,
     brand: &'static str,
-    /// When the nozzle heater goes off if no page says otherwise (unix seconds). A filament job in a page keeps pushing it on; closing the page
+    /// When the nozzle heater goes off if no page says otherwise. A filament job in a page keeps pushing it on; closing the page
     /// (or the phone going to sleep) no longer leaves the nozzle hot for ever.
-    heat_guard: Mutex<Option<f64>>,
+    heat_guard: Mutex<Option<HeatGuard>>,
 }
 
 /// The longest a page may hold the nozzle hot without renewing: the reload wait's own top (600 s) plus a margin.
 const HEAT_GUARD_MAX_S: f64 = 900.0;
+
+/// A page's heat guard: the nozzle heater goes off at `at` (unix seconds) unless renewed. `window` is the page's own
+/// `off_in_s`, the longest a printer that cannot be read is tried again once the guard has run out, counted from `unread_since`, the first
+/// read that failed with no good read since (a long busy hold does not use the window up); `held` is set once the guard has said why it
+/// waits, so the journal hears it once, not every second.
+#[derive(Clone, Copy, PartialEq)]
+struct HeatGuard {
+    at: f64,
+    window: f64,
+    unread_since: Option<f64>,
+    held: bool,
+}
 
 struct PendingEdit {
     token: String,
@@ -1591,26 +1603,107 @@ impl Service {
                 None,
             );
         };
-        let at = (n > 0.0).then(|| now() + n);
+        let guard = (n > 0.0).then(|| HeatGuard {
+            at: now() + n,
+            window: n,
+            unread_since: None,
+            held: false,
+        });
         if let Ok(mut g) = self.heat_guard.lock() {
-            *g = at;
+            *g = guard;
         }
-        Response::json(200, json!({"result":"ok","off_at":at}))
+        Response::json(200, json!({"result":"ok","off_at":guard.map(|g| g.at)}))
     }
 
-    /// Takes the guard if it has run out. The caller turns the heater off.
-    fn heat_guard_due(&self, at: f64) -> bool {
-        let Ok(mut g) = self.heat_guard.lock() else {
-            return false;
+    /// The job and what Klipper is doing, lower case, read fresh for the heat guard: the print_stats and idle_timeout
+    /// states the fresh-state check reads, and nothing else, because an armed guard asks once a second.
+    fn guard_state(&self) -> Result<(String, String)> {
+        if !self.klipper_api() {
+            return match self.fresh_other()? {
+                Fresh::Ready(s) => Ok((
+                    s.print_state.to_ascii_lowercase(),
+                    s.idle_state.to_ascii_lowercase(),
+                )),
+                Fresh::Halted(state) => Err(format!("the printer reports {state}")),
+            };
+        }
+        let v = Moonraker::new(&self.cfg)
+            .get("/printer/objects/query?print_stats=state&idle_timeout=state")?;
+        let state = |object: &str| {
+            v["status"][object]["state"]
+                .as_str()
+                .map(str::to_ascii_lowercase)
+                .ok_or_else(|| format!("the printer did not report {object}.state"))
         };
-        if g.is_some_and(|deadline| at >= deadline) {
-            *g = None;
-            return true;
-        }
-        false
+        Ok((state("print_stats")?, state("idle_timeout")?))
     }
 
-    /// One thread per printer: once a second, a guard that has run out turns the nozzle heater off, through the same door as a page.
+    /// One second of the heat guard. (the owner, 2026-11-29): the 11-29 print died on layer 1 because the guard of a page the owner had closed ran
+    /// out inside PRINT_START. Its heater-off waited in Klipper's queue behind the macro, ran when the macro ended, and the cooling nozzle
+    /// cancelled the print. Moonraker cannot take back a script it has passed on, so nothing may be sent that could wait. An armed guard
+    /// reads the printer first. A print that starts clears it at once, and a print or a pause at the deadline clears it: the job owns the
+    /// heater. A busy Klipper (a macro, a heat-up, idle state Printing) holds it until Klipper is idle. A printer that cannot be read holds
+    /// it for the guard's own window from the first read that failed, then it is given up. Only an idle printer with no job is sent the
+    /// heater-off, once, through `run` as before.
+    fn heat_guard_tick(&self, at: f64) {
+        let Some(g) = self.heat_guard.lock().ok().and_then(|g| *g) else {
+            return;
+        };
+        let state = self.guard_state();
+        let Ok(mut slot) = self.heat_guard.lock() else {
+            return;
+        };
+        // the page renewed or took the guard while the printer was read: the next second decides on the one it holds now
+        if *slot != Some(g) {
+            return;
+        }
+        let id = &self.cfg.printer_id;
+        let due = at >= g.at;
+        match state {
+            Ok((job, _)) if job == "printing" || (due && job == "paused") => {
+                *slot = None;
+                eprintln!("{id}: heat guard: the printer is {job}, so the print owns the nozzle heater; the guard was cleared and nothing was sent");
+            }
+            _ if !due => {}
+            Ok((_, idle)) if idle == "printing" => {
+                if !g.held {
+                    eprintln!("{id}: heat guard: the guard ran out while the printer is busy (Klipper's idle state is Printing); nothing was sent, the heater goes off once it is idle");
+                }
+                *slot = Some(HeatGuard {
+                    unread_since: None,
+                    held: true,
+                    ..g
+                });
+            }
+            Ok(_) => {
+                *slot = None;
+                drop(slot);
+                let off = json!({"id":"set_heater","target":"extruder","value":0});
+                if let Err(e) = self.run(&off) {
+                    eprintln!("{id}: heat guard: the nozzle heater could not be turned off: {e}");
+                }
+            }
+            Err(e) => {
+                let since = g.unread_since.unwrap_or(at);
+                if at >= since + g.window {
+                    *slot = None;
+                    eprintln!("{id}: heat guard: the printer could not be read for {:.0} s after the guard ran out ({e}); nothing was sent and the guard was given up", g.window);
+                } else {
+                    if !g.held {
+                        eprintln!("{id}: heat guard: the guard ran out but the printer could not be read ({e}); nothing was sent, it is read again every second for {:.0} s", g.window);
+                    }
+                    *slot = Some(HeatGuard {
+                        unread_since: Some(since),
+                        held: true,
+                        ..g
+                    });
+                }
+            }
+        }
+    }
+
+    /// One thread per printer: once a second, `heat_guard_tick`. A guard that has run out on an idle printer turns the nozzle heater off,
+    /// through the same door as a page.
     pub fn spawn_heat_guard(service: &std::sync::Arc<Self>, stop: std::sync::Arc<AtomicBool>) {
         let weak = std::sync::Arc::downgrade(service);
         let _ = std::thread::Builder::new()
@@ -1619,12 +1712,7 @@ impl Service {
                 while !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_secs(1));
                     let Some(s) = weak.upgrade() else { return };
-                    if s.heat_guard_due(now()) {
-                        let off = json!({"id":"set_heater","target":"extruder","value":0});
-                        if let Err(e) = s.run(&off) {
-                            eprintln!("heat guard: the nozzle heater could not be turned off: {e}");
-                        }
-                    }
+                    s.heat_guard_tick(now());
                 }
             });
     }
@@ -5044,6 +5132,334 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(fake.scripts().len(), 1, "once, not every second");
         stop.store(true, Ordering::Relaxed);
+        cleanup(&database);
+    }
+
+    // ---- (the owner, 2026-11-29): the guard of a closed page ran out inside PRINT_START, its heater-off waited in Klipper's queue
+    // behind the macro and ran when the macro ended, and the print died on layer 1. A guard now reads the printer before it sends
+    // anything. The fake reports print_stats and idle_timeout as Klipper does: idle "Printing" while a print or a macro runs.
+
+    fn guard_armed(service: &Service) -> bool {
+        service.heat_guard.lock().unwrap().is_some()
+    }
+    /// What the fake reports to the query the guard makes, read here without the service, so each test shows the state it claims.
+    fn reported(fake: &crate::fakes::FakeMoonraker) -> (String, String) {
+        let cfg = Config {
+            moonraker_url: fake.url(),
+            ..Config::default()
+        };
+        let v = Moonraker::new(&cfg)
+            .get("/printer/objects/query?print_stats=state&idle_timeout=state")
+            .unwrap();
+        (
+            v["status"]["print_stats"]["state"].as_str().unwrap().into(),
+            v["status"]["idle_timeout"]["state"]
+                .as_str()
+                .unwrap()
+                .into(),
+        )
+    }
+    fn wait_for(secs: f64, done: impl Fn() -> bool) -> bool {
+        let t0 = std::time::Instant::now();
+        while !done() {
+            if t0.elapsed().as_secs_f64() > secs {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+    const HEATER_OFF: &str = "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0";
+
+    #[test]
+    fn a_guard_that_runs_out_on_an_idle_printer_with_a_hot_nozzle_turns_it_off_once() {
+        let (fake, service, database) = fake_service("heat-guard-ready");
+        fake.state.lock().unwrap().nozzle_target = 240.0;
+        assert_eq!(reported(&fake), ("standby".into(), "Ready".into()));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        Service::spawn_heat_guard(&service, stop.clone());
+        assert_eq!(
+            post(&service, "/api/filament/guard", r#"{"off_in_s":1}"#).code,
+            200
+        );
+        assert!(
+            wait_for(6.0, || !fake.scripts().is_empty()),
+            "standby and Ready: the heater-off goes"
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(fake.scripts(), vec![HEATER_OFF], "once, not every second");
+        assert_eq!(fake.state.lock().unwrap().nozzle_target, 0.0);
+        assert!(!guard_armed(&service));
+        stop.store(true, Ordering::Relaxed);
+        cleanup(&database);
+    }
+
+    /// The 11-29 case: virtual_sdcard has started the job (print_stats printing) and PRINT_START holds Klipper (idle Printing).
+    #[test]
+    fn a_guard_that_runs_out_inside_print_start_sends_nothing_and_is_cleared() {
+        let (fake, service, database) = fake_service("heat-guard-print-start");
+        {
+            let mut s = fake.state.lock().unwrap();
+            s.print_state = "printing".into();
+            s.filename = "stella-dr-svitlana-1-white-base.gcode".into();
+            s.nozzle_target = 250.0;
+        }
+        assert_eq!(reported(&fake), ("printing".into(), "Printing".into()));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        Service::spawn_heat_guard(&service, stop.clone());
+        assert_eq!(
+            post(&service, "/api/filament/guard", r#"{"off_in_s":1}"#).code,
+            200
+        );
+        assert!(
+            wait_for(5.0, || !guard_armed(&service)),
+            "the print owns the heater: the guard is cleared"
+        );
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(fake.scripts().is_empty(), "{:?}", fake.scripts());
+        // cleared, not held: when the job ends nothing goes out later, at a time nobody chose
+        fake.state.lock().unwrap().print_state = "complete".into();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(fake.scripts().is_empty(), "{:?}", fake.scripts());
+        assert_eq!(fake.state.lock().unwrap().nozzle_target, 250.0);
+        stop.store(true, Ordering::Relaxed);
+        cleanup(&database);
+    }
+
+    #[test]
+    fn a_guard_that_runs_out_while_a_print_is_paused_sends_nothing() {
+        let (fake, service, database) = fake_service("heat-guard-paused");
+        {
+            let mut s = fake.state.lock().unwrap();
+            s.print_state = "paused".into();
+            s.nozzle_target = 250.0;
+        }
+        assert_eq!(reported(&fake), ("paused".into(), "Ready".into()));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        Service::spawn_heat_guard(&service, stop.clone());
+        assert_eq!(
+            post(&service, "/api/filament/guard", r#"{"off_in_s":1}"#).code,
+            200
+        );
+        assert!(
+            wait_for(5.0, || !guard_armed(&service)),
+            "paused at the deadline: cleared"
+        );
+        fake.state.lock().unwrap().print_state = "cancelled".into();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(fake.scripts().is_empty(), "{:?}", fake.scripts());
+        // A pause clears the guard only at its deadline: a paused print cancelled before then is a printer with no job, and its
+        // nozzle goes off as the page asked.
+        fake.state.lock().unwrap().print_state = "paused".into();
+        assert_eq!(
+            post(&service, "/api/filament/guard", r#"{"off_in_s":4}"#).code,
+            200
+        );
+        std::thread::sleep(Duration::from_millis(2000));
+        assert!(
+            guard_armed(&service),
+            "a pause before the deadline keeps it"
+        );
+        fake.state.lock().unwrap().print_state = "cancelled".into();
+        assert!(
+            wait_for(6.0, || !fake.scripts().is_empty()),
+            "cancelled: the heater-off goes"
+        );
+        assert_eq!(fake.scripts(), vec![HEATER_OFF]);
+        stop.store(true, Ordering::Relaxed);
+        cleanup(&database);
+    }
+
+    /// The page's own LOAD_FILAMENT runs (the 300 s guard is for this): Klipper is busy with no job. A heater-off sent now would wait
+    /// behind the macro, so the guard holds and sends exactly one once Klipper is idle.
+    #[test]
+    fn a_guard_that_runs_out_while_a_macro_runs_waits_for_idle_and_then_sends_one_heater_off() {
+        let (fake, service, database) = fake_service("heat-guard-macro");
+        fake.state.lock().unwrap().load_secs = 4.0;
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        Service::spawn_heat_guard(&service, stop.clone());
+        let load = {
+            let service = service.clone();
+            thread::spawn(move || {
+                post(
+                    &service,
+                    "/api/commands",
+                    r#"{"id":"filament_load","value":240,"confirm":true}"#,
+                )
+                .code
+            })
+        };
+        assert!(wait_for(3.0, || fake
+            .state
+            .lock()
+            .unwrap()
+            .busy_until
+            .is_some()));
+        assert_eq!(reported(&fake), ("standby".into(), "Printing".into()));
+        assert_eq!(
+            post(&service, "/api/filament/guard", r#"{"off_in_s":1}"#).code,
+            200
+        );
+        std::thread::sleep(Duration::from_millis(2200));
+        assert_eq!(
+            reported(&fake),
+            ("standby".into(), "Printing".into()),
+            "still busy"
+        );
+        assert_eq!(
+            fake.scripts(),
+            vec!["LOAD_FILAMENT TEMP=240"],
+            "nothing is sent while Klipper is busy"
+        );
+        assert!(guard_armed(&service), "held, not dropped");
+        assert_eq!(load.join().unwrap(), 200);
+        assert!(
+            wait_for(5.0, || fake.scripts().len() == 2),
+            "{:?}",
+            fake.scripts()
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(
+            fake.scripts(),
+            vec!["LOAD_FILAMENT TEMP=240", HEATER_OFF],
+            "exactly one heater-off, after the macro"
+        );
+        assert!(!guard_armed(&service));
+        stop.store(true, Ordering::Relaxed);
+        cleanup(&database);
+    }
+
+    #[test]
+    fn a_print_that_starts_clears_an_armed_guard_before_it_runs_out() {
+        let (fake, service, database) = fake_service("heat-guard-job-start");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        Service::spawn_heat_guard(&service, stop.clone());
+        let armed_at = std::time::Instant::now();
+        assert_eq!(
+            post(&service, "/api/filament/guard", r#"{"off_in_s":5}"#).code,
+            200
+        );
+        // a slicer starts a print on the printer, as Orca did on 11-29
+        fake.state.lock().unwrap().print_state = "printing".into();
+        assert!(wait_for(3.0, || !guard_armed(&service)));
+        assert!(
+            armed_at.elapsed() < Duration::from_secs(5),
+            "cleared before its deadline"
+        );
+        // The job ends before the deadline. A guard that looked only at the deadline would send now.
+        fake.state.lock().unwrap().print_state = "cancelled".into();
+        let left = Duration::from_secs(5).saturating_sub(armed_at.elapsed());
+        std::thread::sleep(left + Duration::from_millis(2500));
+        assert!(fake.scripts().is_empty(), "{:?}", fake.scripts());
+        stop.store(true, Ordering::Relaxed);
+        cleanup(&database);
+    }
+
+    /// Every answer comes later than the 500 ms the service waits: the state cannot be read, so nothing is sent. Read again each
+    /// second; the printer answering inside the guard's own window gets its one heater-off.
+    #[test]
+    fn a_guard_whose_printer_cannot_be_read_sends_nothing_until_it_answers() {
+        let (fake, service, database) = fake_service("heat-guard-unreadable");
+        fake.state.lock().unwrap().stall_ms = 2000;
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        Service::spawn_heat_guard(&service, stop.clone());
+        assert_eq!(
+            post(&service, "/api/filament/guard", r#"{"off_in_s":2}"#).code,
+            200
+        );
+        assert!(
+            wait_for(6.0, || service
+                .heat_guard
+                .lock()
+                .unwrap()
+                .is_some_and(|g| g.held)),
+            "run out, unreadable: held"
+        );
+        assert!(fake.scripts().is_empty(), "{:?}", fake.scripts());
+        fake.state.lock().unwrap().stall_ms = 0;
+        assert!(
+            wait_for(4.0, || !fake.scripts().is_empty()),
+            "read again: idle, the heater-off goes"
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(fake.scripts(), vec![HEATER_OFF]);
+        stop.store(true, Ordering::Relaxed);
+        cleanup(&database);
+    }
+
+    /// Unreadable for longer than the guard's own window after it ran out: given up, and nothing is sent when the printer answers later.
+    #[test]
+    fn a_guard_whose_printer_cannot_be_read_is_given_up_after_its_window() {
+        let (fake, service, database) = fake_service("heat-guard-given-up");
+        fake.state.lock().unwrap().stall_ms = 2000;
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        Service::spawn_heat_guard(&service, stop.clone());
+        assert_eq!(
+            post(&service, "/api/filament/guard", r#"{"off_in_s":1}"#).code,
+            200
+        );
+        assert!(
+            wait_for(8.0, || !guard_armed(&service)),
+            "given up a window after the first read that failed"
+        );
+        assert!(fake.scripts().is_empty(), "{:?}", fake.scripts());
+        fake.state.lock().unwrap().stall_ms = 0;
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(fake.scripts().is_empty(), "{:?}", fake.scripts());
+        stop.store(true, Ordering::Relaxed);
+        cleanup(&database);
+    }
+
+    /// The window counts from the first read that failed, not from the deadline: a guard held for a busy Klipper for longer than its
+    /// window still gets its retries when the printer then stops answering. Ticks are called with chosen times, no thread.
+    #[test]
+    fn a_guard_held_busy_past_its_window_still_gets_its_retries_when_the_printer_cannot_be_read() {
+        let (fake, service, database) = fake_service("heat-guard-busy-then-unreadable");
+        fake.state.lock().unwrap().busy_until =
+            Some(std::time::Instant::now() + Duration::from_secs(60));
+        assert_eq!(reported(&fake), ("standby".into(), "Printing".into()));
+        let t = now();
+        let armed = |service: &Service| {
+            *service.heat_guard.lock().unwrap() = Some(HeatGuard {
+                at: t - 100.0,
+                window: 3.0,
+                unread_since: None,
+                held: false,
+            });
+        };
+        armed(&service);
+        service.heat_guard_tick(t);
+        assert!(
+            service
+                .heat_guard
+                .lock()
+                .unwrap()
+                .is_some_and(|g| g.held && g.unread_since.is_none()),
+            "busy, 100 s past its deadline: held"
+        );
+        fake.state.lock().unwrap().stall_ms = 2000;
+        service.heat_guard_tick(t + 1.0);
+        service.heat_guard_tick(t + 2.0);
+        assert!(guard_armed(&service), "inside the window: read again");
+        {
+            let mut s = fake.state.lock().unwrap();
+            s.stall_ms = 0;
+            s.busy_until = None;
+        }
+        service.heat_guard_tick(t + 3.5);
+        assert_eq!(fake.scripts(), vec![HEATER_OFF], "it answered, idle: sent");
+        assert!(!guard_armed(&service));
+        // unreadable for the whole window from its first failed read: given up, nothing sent
+        armed(&service);
+        fake.state.lock().unwrap().stall_ms = 2000;
+        service.heat_guard_tick(t + 10.0);
+        service.heat_guard_tick(t + 12.0);
+        assert!(guard_armed(&service));
+        service.heat_guard_tick(t + 13.5);
+        assert!(!guard_armed(&service), "given up");
+        fake.state.lock().unwrap().stall_ms = 0;
+        service.heat_guard_tick(t + 15.0);
+        assert_eq!(fake.scripts(), vec![HEATER_OFF]);
         cleanup(&database);
     }
 

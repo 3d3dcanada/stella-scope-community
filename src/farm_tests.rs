@@ -2162,6 +2162,24 @@ fn a_scene_model_counts_as_the_bound_model() {
         r#"{"schema":"stella-scope.assets.v1","assets":[{"id":"hartk-voron-24r2-350-reference"}]}"#,
     )
     .unwrap();
+    // a listed reference whose geometry is not on disk (the owner's library on 2026-12-03) is no model:
+    // the tile waited for a machine that could never load. A real library holds geometry.json beside the entry.
+    let scene = |r: &Running| {
+        r.get("/api/printers")["printers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == "stella")
+            .unwrap()["scene_model"]
+            .clone()
+    };
+    assert_eq!(scene(&r), json!(false), "listed but missing on disk");
+    std::fs::create_dir_all(format!("{lib}/hartk-voron-24r2-350-reference")).unwrap();
+    std::fs::write(
+        format!("{lib}/hartk-voron-24r2-350-reference/geometry.json"),
+        br#"{"meshes":[]}"#,
+    )
+    .unwrap();
     let list = r.get("/api/printers");
     let stella = list["printers"]
         .as_array()
@@ -5046,5 +5064,130 @@ fn a_demo_printer_answers_the_klipper_pages_through_the_service() {
     assert_eq!(
         r.get("/api/p/d-ender/camera")["cameras"][0]["name"],
         json!("Demo camera")
+    );
+}
+
+/// a printer that goes off in the middle of a print reads as off everywhere (the wall's row, its tick, the
+/// failure watch's question), never as printing; and once found at a new address it is moved there only by a press with the control
+/// token, only if that address answers as the same brand, keeping its recording.
+#[test]
+fn a_printer_off_mid_print_reads_as_off_and_moves_to_its_new_address_on_a_press() {
+    let dir = Dir::new("offline-move");
+    let (a, b) = (FakeMoonraker::start(0), FakeMoonraker::start(0));
+    {
+        let mut s = b.state.lock().unwrap();
+        s.print_state = "printing".into();
+        s.filename = "job 1.gcode".into();
+        s.progress = 0.4;
+    }
+    let r = run(&dir, base_for(&dir, &a));
+    let add = json!({"name":"Bench Voron","address":b.url()});
+    let (code, body) = r.call("POST", "/api/printers", Some(&add), true);
+    assert_eq!(code, 200, "{body}");
+    let row = |r: &Running| {
+        r.get("/api/printers")["printers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "bench-voron")
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    wait_for("bench printing", || row(&r)["state"] == "printing");
+    let recording = r.farm.get("bench-voron").unwrap().cfg.database.clone();
+    drop(b);
+    wait_for("bench offline", || row(&r)["state"] == "offline");
+    assert_eq!(row(&r)["job_state"], "unknown");
+    let tick = r.get("/api/p/bench-voron/tick");
+    assert_eq!(tick["job"]["state"], "unknown", "{tick}");
+    assert_eq!(tick["activity"]["id"], "offline");
+    assert!(tick["activity"]["detail"]
+        .as_str()
+        .unwrap()
+        .contains("last heard"));
+    let watch = r.get("/api/p/bench-voron/printer/objects/query");
+    assert_eq!(watch["result"]["status"]["print_stats"]["state"], "unknown");
+
+    let c = FakeMoonraker::start(0);
+    let to = |address: &str| json!({ "address": address });
+    assert_eq!(
+        r.call(
+            "POST",
+            "/api/printers/bench-voron/move",
+            Some(&to(&c.url())),
+            false
+        )
+        .0,
+        401,
+        "no move without the control token"
+    );
+    let (code, body) = r.call(
+        "POST",
+        "/api/printers/bench-voron/move",
+        Some(&to("http://127.0.0.1:9")),
+        true,
+    );
+    assert_eq!(code, 409, "{body}");
+    let (code, body) = r.call(
+        "POST",
+        "/api/printers/bench-voron/move",
+        Some(&to(&a.url())),
+        true,
+    );
+    assert_eq!(code, 409, "another printer's address is refused: {body}");
+    let (code, body) = r.call(
+        "POST",
+        "/api/printers/bench-voron/move",
+        Some(&to(&c.url())),
+        true,
+    );
+    assert_eq!(code, 200, "{body}");
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(dir.file("stella-scope.json")).unwrap()).unwrap();
+    assert_eq!(saved["printers"][1]["address"], c.url());
+    wait_for("bench back at its new address", || {
+        row(&r)["online"] == true
+    });
+    assert_eq!(r.farm.get("bench-voron").unwrap().cfg.database, recording);
+    let (code, _) = r.call("POST", "/api/printers/stella/find", Some(&json!({})), false);
+    assert_eq!(code, 401, "no search without the control token");
+    let _ = (&a, &c);
+}
+
+/// a printer that answers is never logged offline at start. The first round of the recorder had heard
+/// nothing yet and wrote "printer_offline", so the Timeline read PRINTER OFFLINE at every start and the Alerts page began an
+/// outage there that ran into the next real one.
+#[test]
+fn a_printer_that_answers_is_not_logged_offline_at_start() {
+    let dir = Dir::new("no-offline-at-start");
+    let a = FakeMoonraker::start(0);
+    let r = run(&dir, base_for(&dir, &a));
+    // (kind, message) of every event. A loaded machine can time a real poll out (400 ms here) and write a true offline row
+    // with its error; the start row this test is about is the one with no error in it.
+    let rows = || -> Vec<(String, String)> {
+        r.get("/api/events?from=0&to=4000000000")["events"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|e| {
+                        (
+                            e["kind"].as_str().unwrap_or("").to_owned(),
+                            e["message"].as_str().unwrap_or("").to_owned(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    wait_for("the printer to be heard", || {
+        rows().iter().any(|(k, _)| k == "connection")
+    });
+    thread::sleep(Duration::from_millis(600));
+    assert!(
+        !rows()
+            .iter()
+            .any(|(k, m)| k == "printer_offline" && m.starts_with("Stella Scope is recording")),
+        "{:?}",
+        rows()
     );
 }

@@ -25,6 +25,17 @@ fn new_print(last: &Option<(String, Option<f64>)>, filename: &str, duration: Opt
     })
 }
 
+/// the command-line demo makes up a gantry level every 90 s; only while its printer is not printing or
+/// paused, as a real one runs before a print, never in the middle of one.
+fn demo_printer_busy(sample: Option<&Value>) -> bool {
+    sample.is_some_and(|d| {
+        matches!(
+            d["print_stats"]["state"].as_str(),
+            Some("printing" | "paused")
+        )
+    })
+}
+
 // Resonance/shaper console output gets its own event kind so sweeps are searchable in the timeline.
 pub fn is_resonance(message: &str) -> bool {
     let m = message.to_lowercase();
@@ -299,6 +310,7 @@ pub fn run(
     let mut last_demo_round: Option<(u64, u64)> = None;
     let mut last_job = String::new();
     let mut last_disk_error = String::new();
+    let mut reach = Reach::default();
     let mut lost_backlog = false;
     let mut writes = 0_u64;
     let mut write_total = 0.0;
@@ -488,7 +500,10 @@ pub fn run(
         if demo {
             let cycle = (elapsed / 90.0) as u64;
             let round = ((elapsed % 90.0) / 8.0) as u64;
-            if round < 4 && last_demo_round != Some((cycle, round)) {
+            if round < 4
+                && last_demo_round != Some((cycle, round))
+                && !demo_printer_busy(sample.as_ref())
+            {
                 last_demo_round = Some((cycle, round));
                 let range = [0.24, 0.08, 0.034, 0.015][round as usize];
                 let msg=format!("Gantry-relative probe points:\n0: 15.474970 1: 15.504345 2: 15.487470 3: 15.464345\nMaking the following Z adjustments:\nstepper_z = 0.010297\nstepper_z1 = -0.035458\nstepper_z2 = -0.002368\nstepper_z3 = 0.027528\nRetries: {round}/5 Probed points range: {range:.6} tolerance: 0.020000");
@@ -688,6 +703,9 @@ pub fn run(
         } else {
             model::printer_link(connected, link_error.as_deref(), &last_webhooks, klipper)
         };
+        if let Some(line) = reach.saw(&cfg.printer_id, printer_state, printer_message.as_deref()) {
+            eprintln!("{line}");
+        }
         crate::notify::on_state(
             &cfg.printer_id,
             &label,
@@ -720,9 +738,11 @@ pub fn run(
                 &mut pending,
                 vec![
                     Event::new(captured, "scope_health", &health),
+                    // offline means a read failed. Before the first answer nothing has failed yet, and that row
+                    // read "PRINTER OFFLINE" at every start and began a false outage on the Alerts page.
                     Event::new(
                         captured,
-                        if connected {
+                        if connected || error.is_none() {
                             "connection"
                         } else {
                             "printer_offline"
@@ -1005,8 +1025,98 @@ pub fn run(
     }
 }
 
+/// the owner's journal for 2026-12-02 was 172 lines in a quarter of an hour about one printer that was off, and
+/// nothing about the two that were off but read by asking (PrusaLink). Every brand now says it once when the printer stops answering and
+/// once when it answers again, with how long it was gone; it is still asked every interval in between.
+#[derive(Default)]
+struct Reach {
+    gone: Option<Instant>,
+}
+
+impl Reach {
+    fn saw(&mut self, id: &str, state: &str, why: Option<&str>) -> Option<String> {
+        // unreachable with no error yet is a link still starting (a push source before its first answer), not a printer gone
+        match (state == "unreachable" && why.is_some(), self.gone) {
+            (true, None) => {
+                self.gone = Some(Instant::now());
+                Some(format!("{id}: the printer is not answering{}; Stella Scope keeps asking and says so again when it answers",
+                    why.map(|w| format!(" ({w})")).unwrap_or_default()))
+            }
+            (false, Some(t)) => {
+                self.gone = None;
+                let s = t.elapsed().as_secs_f64();
+                let gone = if s < 90.0 {
+                    format!("{s:.0} s")
+                } else if s < 5400.0 {
+                    format!("{:.0} min", s / 60.0)
+                } else {
+                    format!("{:.1} h", s / 3600.0)
+                };
+                Some(format!(
+                    "{id}: the printer answers again, after {gone} without it"
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// the demo levels its gantry only while its printer is not printing.
+    #[test]
+    fn the_demo_gantry_level_waits_for_a_printer_that_is_not_printing() {
+        use serde_json::json;
+        let at = |state: &str| json!({"print_stats": {"state": state}});
+        assert!(super::demo_printer_busy(Some(&at("printing"))));
+        assert!(super::demo_printer_busy(Some(&at("paused"))));
+        assert!(!super::demo_printer_busy(Some(&at("standby"))));
+        assert!(!super::demo_printer_busy(Some(&at("complete"))));
+        assert!(!super::demo_printer_busy(None));
+    }
+
+    /// one line when a printer goes, none while it stays gone, one when it is back.
+    #[test]
+    fn a_printer_that_goes_is_said_once_and_its_return_once() {
+        let mut r = super::Reach::default();
+        assert_eq!(
+            r.saw("core-one-l", "ready", None),
+            None,
+            "a printer that answers says nothing"
+        );
+        assert_eq!(
+            r.saw("core-one-l", "unreachable", None),
+            None,
+            "a link still starting, with no error, is not a printer gone"
+        );
+        let gone = r
+            .saw(
+                "core-one-l",
+                "unreachable",
+                Some("Printer not answering. Connection refused"),
+            )
+            .unwrap();
+        assert!(gone.starts_with("core-one-l: the printer is not answering (Printer not answering. Connection refused)"), "{gone}");
+        for _ in 0..1200 {
+            assert_eq!(
+                r.saw("core-one-l", "unreachable", Some("other words")),
+                None
+            );
+        }
+        let back = r.saw("core-one-l", "not_ready", None).unwrap();
+        assert!(
+            back.starts_with("core-one-l: the printer answers again, after ")
+                && back.ends_with(" s without it"),
+            "{back}"
+        );
+        assert_eq!(r.saw("core-one-l", "ready", None), None);
+        assert!(
+            r.saw("core-one-l", "unreachable", Some("refused"))
+                .is_some(),
+            "a new outage is said again"
+        );
+    }
+
     #[test]
     fn same_filename_new_duration_needs_new_context() {
         let last = Some(("cube.gcode".to_owned(), Some(120.0)));

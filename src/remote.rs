@@ -452,3 +452,25 @@ pub fn eye_switch(cfg: &Config, body: &[u8]) -> crate::Result<Value> {
     });
     Ok(eye(cfg))
 }
+
+#[cfg(test)]
+mod qr_tests {
+    // qrcode 0.15 changed the SVG's header and path form; the page sets it as innerHTML.
+    #[test]
+    fn the_pairing_qr_is_an_svg_in_the_house_colours() {
+        let s = super::qr_svg("stella://link/abc123");
+        assert!(s.starts_with("<?xml"), "{s:.80}");
+        assert!(s.contains("<svg") && s.ends_with("</svg>"));
+        assert!(s.contains("fill=\"#FFFFFF\"") && s.contains("fill=\"#07090C\""));
+        let w: u32 = s
+            .split("width=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(w >= 220, "{w}");
+    }
+}

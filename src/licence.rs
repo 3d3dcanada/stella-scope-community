@@ -1,7 +1,7 @@
 //! The farm licence. Stella Scope is free for up to five printers. release-2026-11-14 (the owner: "Nobody
 //! should be able to add more than five printers"): the limit is hard. Without a licence that covers it, a sixth real
-//! printer is refused on every path (src/farm.rs `add_one` and `Farm::start`); demo printers never count. Nothing phones
-//! home and there is no account: a licence is a short piece of text that a person pastes in and that is checked here,
+//! printer is refused on every path (src/farm.rs `add_one` and `Farm::start`); demo printers never count. The licence is
+//! never checked over the network and there is no account: a licence is a short piece of text that a person pastes in and that is checked here,
 //! offline, against a public key compiled into the program. There is no trial (a trial runs on the computer's clock,
 //! which its owner can turn back).
 //!
@@ -246,12 +246,7 @@ pub fn ymd(now: f64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// A saved licence that checks out and has not ended, or why not.
-pub fn valid(saved: Option<&str>, key: &[u8; 32], now: f64) -> (Option<Licence>, Option<String>) {
-    valid_on(saved, key, now, None)
-}
-
-/// `valid`, and on this computer: with `machine` given, a licence issued for another computer code, or for none, is refused.
+/// A saved licence that checks out and has not ended, or why not. With `machine` given, a licence issued for another computer code, or for none, is refused.
 pub fn valid_on(
     saved: Option<&str>,
     key: &[u8; 32],
@@ -296,7 +291,8 @@ pub fn refusal(allowed: usize) -> String {
 }
 
 /// Where a farm of `count` real printers stands, for the pages. `count` may be over what is allowed only when the settings
-/// file names more printers than that (written by hand, or restored from another farm): those beyond it are not started.
+/// file names more printers than that (written by hand, or restored from another farm): those beyond it are not started. Tests only.
+#[cfg(test)]
 pub fn status_with_clock(saved: Option<&str>, count: usize, key: &[u8; 32], now: f64) -> Value {
     status_on(saved, count, key, now, None)
 }

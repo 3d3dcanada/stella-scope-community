@@ -517,20 +517,28 @@ fn job(d: &Value) -> Value {
 // Current procedure is derived from recorded console evidence plus the newest sample; it is never
 // presented as a machine-reported state, and the basis is carried with the answer.
 fn activity(db: &Store, at: f64, d: &Value) -> Result<Value> {
-    let mut stmt = db.conn.prepare("SELECT ts,substr(message,1,400) FROM events WHERE kind IN ('response','command') AND ts<=?1 AND ts>=?1-120 ORDER BY ts DESC LIMIT 40").map_err(db_error)?;
+    let mut stmt = db.conn.prepare("SELECT ts,substr(message,1,400),kind FROM events WHERE kind IN ('response','command') AND ts<=?1 AND ts>=?1-120 ORDER BY ts DESC LIMIT 40").map_err(db_error)?;
     let mut rows = stmt.query(params![at]).map_err(db_error)?;
     let mut records: Vec<(f64, String)> = Vec::new();
+    // only what the printer answers is evidence that a routine runs. A QUAD_GANTRY_LEVEL command sent
+    // mid-print, and the "!!" refusal it gets, made the page say "Levelling the gantry" at 30 % for two minutes.
+    let mut asked: Vec<(f64, String)> = Vec::new();
     while let Some(row) = rows.next().map_err(db_error)? {
-        records.push((
+        let line = (
             row.get::<_, f64>(0).map_err(db_error)?,
             row.get::<_, String>(1).map_err(db_error)?,
-        ));
+        );
+        if row.get::<_, String>(2).map_err(db_error)? == "command" || line.1.starts_with("!!") {
+            asked.push(line);
+        } else {
+            records.push(line);
+        }
     }
     drop(rows);
     drop(stmt);
     // BLTouch probing is the most specific live state: "probe: at X,Y bed will contact at z=Z"
     // lines stream while any probing procedure runs (formats from Stella's own recording).
-    let procedure = records.iter().find_map(|(_, msg)| {
+    let procedure = records.iter().chain(&asked).find_map(|(_, msg)| {
         let l = msg.to_lowercase();
         if l.contains("quad_gantry_level") || l.contains("gantry-relative") {
             Some("gantry levelling")
@@ -702,7 +710,50 @@ pub fn tick_payload(
             "degraded_count":status.degraded.len(),"last_error":status.last_error,
             "poll_interval_ms":cfg.poll_interval_ms}})
 }
+/// a printer that is not answering keeps its last sample, and every reader of the tick took that sample as
+/// now: on 2026-12-03 the CORE One L's tick said "Printing · 73%" twelve hours after it was turned off. While the collector says the
+/// printer is unreachable, the tick says so instead: the activity is "Printer off" with when it was last heard, and the job state is
+/// "unknown" (not "printing"; the desktop launcher reads "unknown" as keep recording, as it did "printing"). A replay is left alone.
+pub fn as_heard(tick: &mut Value, status: &CollectorStatus, clock: f64) {
+    if status.mode == "replay" || status.printer_state != "unreachable" || !tick.is_object() {
+        return;
+    }
+    let heard = status
+        .last_success
+        .or(status.last_tick_ts)
+        .or(tick["ts"].as_f64());
+    let ago = heard.map(|t| {
+        let s = (clock - t).max(0.0);
+        if s < 90.0 {
+            format!("{s:.0} s")
+        } else if s < 5400.0 {
+            format!("{:.0} min", s / 60.0)
+        } else if s < 172_800.0 {
+            format!("{:.1} h", s / 3600.0)
+        } else {
+            format!("{:.0} days", s / 86400.0)
+        }
+    });
+    tick["activity"] = json!({"id":"offline","label":"Printer off",
+        "detail":ago.map_or("The printer is off or not answering".to_owned(), |a| format!("The printer is off or not answering; last heard {a} ago")),
+        "since_ts":heard,"basis":"The printer has not answered since then, so its last reading is not what it is doing now"});
+    // Only a stale "printing" or "paused" is a lie. A last state of standby or complete stays, because the launcher
+    // (deploy/stella-scope-launch.sh) keeps recording on "unknown" and stops after its grace period on anything else; an idle
+    // printer switched off must still let it stop .
+    if tick["job"].is_object()
+        && matches!(tick["job"]["state"].as_str(), Some("printing" | "paused"))
+    {
+        tick["job"]["state"] = json!("unknown");
+    }
+}
+
 pub fn tick(db: &Store, cfg: &Config, status: &CollectorStatus) -> Result<Value> {
+    let mut v = tick_unheard(db, cfg, status)?;
+    as_heard(&mut v, status, model::now());
+    Ok(v)
+}
+
+fn tick_unheard(db: &Store, cfg: &Config, status: &CollectorStatus) -> Result<Value> {
     let clock = model::now();
     // Fresh cached payload from the collector: no DB replay, no activity query per reader.
     if let (Some(payload), Some(t)) = (&status.last_tick, status.last_tick_ts) {
@@ -1625,6 +1676,32 @@ mod tests {
         assert_eq!(v["activity"]["id"], "levelling");
         assert!(v["activity"]["detail"].as_str().unwrap().contains("0.034"));
     }
+    /// a levelling asked for mid-print and refused is not a levelling; the print goes on.
+    #[test]
+    fn a_refused_levelling_command_mid_print_is_still_printing() {
+        let mut db = store();
+        put(
+            &mut db,
+            200.0,
+            json!({"print_stats":{"state":"printing","filename":"job 1.gcode"},"virtual_sdcard":{"progress":0.3},
+         "extruder":{"temperature":250.0,"target":250.0},"heater_bed":{"temperature":85.0,"target":85.0}}),
+        );
+        db.conn
+            .execute(
+                "INSERT INTO events VALUES(195,'command','QUAD_GANTRY_LEVEL')",
+                [],
+            )
+            .unwrap();
+        db.conn.execute("INSERT INTO events VALUES(195.1,'response','!! the demo printer is printing; levelling waits for the print to end')",[]).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO events VALUES(196,'response','!! Unknown command:\"QUAD_GANTRY_LEVEL\"')",
+                [],
+            )
+            .unwrap();
+        let v = tick(&db, &Config::default(), &CollectorStatus::default()).unwrap();
+        assert_eq!(v["activity"]["id"], "printing", "{}", v["activity"]);
+    }
     #[test]
     fn tick_reports_heating_and_idle_honestly() {
         let mut db = store();
@@ -1692,6 +1769,73 @@ mod tests {
         assert!(absent["observer"]["frame_age_s"].is_null());
         assert!(absent["observer"]["keepalive_ms"].is_null());
     }
+    /// the CORE One L's tick said "Printing · 73%" twelve hours after it was turned off. A printer the collector
+    /// cannot reach says "Printer off" with when it was last heard, and its job is "unknown", on the tick and on the cached tick the
+    /// farm, the failure watch and the model read. A printer that answers, and a replay, are left as they are.
+    #[test]
+    fn a_printer_that_is_off_is_never_printing_on_the_tick() {
+        let mut db = store();
+        put(
+            &mut db,
+            100.0,
+            json!({"print_stats":{"state":"printing","filename":"job 1.gcode"},"virtual_sdcard":{"progress":0.73,"is_active":true}}),
+        );
+        let mut s = CollectorStatus {
+            mode: "live".into(),
+            printer_state: "ready".into(),
+            connected: true,
+            last_success: Some(100.0),
+            ..Default::default()
+        };
+        let on = tick(&db, &Config::default(), &s).unwrap();
+        assert_eq!(
+            on["job"]["state"], "printing",
+            "a printer that answers keeps its reading"
+        );
+        s.connected = false;
+        s.printer_state = "unreachable".into();
+        let off = tick(&db, &Config::default(), &s).unwrap();
+        assert_eq!(off["job"]["state"], "unknown");
+        assert_eq!(off["activity"]["id"], "offline");
+        assert_eq!(off["activity"]["label"], "Printer off");
+        assert_eq!(off["activity"]["since_ts"], 100.0);
+        let detail = off["activity"]["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("last heard") && detail.contains("days ago"),
+            "{detail}"
+        );
+        // the cached tick the farm wall, the failure watch and the model read
+        let mut cached = json!({"job":{"state":"printing","progress":0.73},"activity":{"id":"printing","label":"Printing"}});
+        as_heard(&mut cached, &s, 100.0 + 43_000.0);
+        assert_eq!(cached["job"]["state"], "unknown");
+        assert_eq!(
+            cached["activity"]["detail"],
+            "The printer is off or not answering; last heard 11.9 h ago"
+        );
+        let mut recent = cached.clone();
+        recent["job"]["state"] = json!("printing");
+        as_heard(&mut recent, &s, 145.0);
+        assert!(recent["activity"]["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with("last heard 45 s ago"));
+        // An idle printer switched off keeps its last state, so the launcher's watcher still stops after its grace period
+        // (it keeps recording on "unknown"); only the stale printing or paused is taken away.
+        for last in ["standby", "complete", "cancelled", "paused"] {
+            let mut idle = json!({"job":{"state":last},"activity":{"id":"idle"}});
+            as_heard(&mut idle, &s, 200.0);
+            let want = if last == "paused" { "unknown" } else { last };
+            assert_eq!(idle["job"]["state"], want, "last state {last}");
+            assert_eq!(idle["activity"]["id"], "offline");
+        }
+        s.mode = "replay".into();
+        let replay = tick(&db, &Config::default(), &s).unwrap();
+        assert_eq!(
+            replay["job"]["state"], "printing",
+            "a replay shows what was recorded"
+        );
+    }
+
     /// the header's printer state rides on both observers: the published tick and
     /// the fallback tick built from the status as it is now (what the HUD gets while no sample lands).
     #[test]

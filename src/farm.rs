@@ -183,7 +183,11 @@ fn machine_id() -> Option<String> {
 
 /// The loopback port whose listener is the machine-wide lock (the owner 2026-11-14: two copies on one computer must not each run five
 /// printers). `main` holds it for the life of a live service; a second live copy cannot take it and does not start.
+#[cfg(not(feature = "test-machine-lock"))]
 pub const MACHINE_LOCK_PORT: u16 = 47419;
+/// A test build's own lock (Cargo.toml `test-machine-lock`), so it runs beside the owner's service and never takes his port.
+#[cfg(feature = "test-machine-lock")]
+pub const MACHINE_LOCK_PORT: u16 = 47429;
 
 /// Now in epoch seconds, for the licence's end date.
 fn now_secs() -> f64 {
@@ -1188,6 +1192,36 @@ impl Farm {
         if first_time {
             self.persist(&entries)?;
         }
+        self.relaunch(&updated)?;
+        Ok(updated)
+    }
+
+    /// a saved printer the router gave a new address. Only from "Look for it on the network", after the person
+    /// pressed "Use this address" and the new address answered as the same brand (the caller checks that). The recording, the login and
+    /// every setting stay: it is the same printer, so the recording is not re-pointed to another one.
+    pub fn move_to(&self, id: &str, address: &str) -> Result<PrinterEntry> {
+        self.writable()?;
+        let mut entries = self.entries_now();
+        let entry = entries
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or_else(|| format!("no printer called {id}"))?;
+        if entry.driver == "demo" {
+            return Err("a demo printer has no address".into());
+        }
+        entry.address = address.trim().to_owned();
+        let updated = entry.clone();
+        let mut check = self.base.clone();
+        check.printers = entries.clone();
+        check.validate()?;
+        self.persist(&entries)?;
+        self.relaunch(&updated)?;
+        Ok(updated)
+    }
+
+    /// Stops a printer's collector and starts the same printer again from `updated` (a new login, a new address), on its own recording.
+    fn relaunch(&self, updated: &PrinterEntry) -> Result<()> {
+        let id = updated.id.as_str();
         let old = self
             .get(id)
             .ok_or_else(|| format!("no printer called {id}"))?;
@@ -1195,10 +1229,10 @@ impl Farm {
         crate::drivers::forget(id);
         let lock = old._lock.as_ref().and_then(|f| f.try_clone().ok());
         let at = self.list().iter().position(|p| p.id == id);
-        // the collector ends at its next pass (a request in flight can take a moment); then the same printer starts on the new login
+        // the collector ends at its next pass (a request in flight can take a moment); then the same printer starts again
         thread::sleep(std::time::Duration::from_millis(1500));
         drop(old);
-        let printer = self.launch_in(&self.base, &updated, Vec::new(), lock)?;
+        let printer = self.launch_in(&self.base, updated, Vec::new(), lock)?;
         let mut list = self.printers.write().map_err(|_| "farm lock poisoned")?;
         match at.filter(|i| *i < list.len() && list[*i].id == id) {
             Some(i) => list[i] = printer,
@@ -1210,7 +1244,7 @@ impl Farm {
         if let Ok(mut f) = self.failed.lock() {
             f.retain(|(e, _)| e.id != id);
         }
-        Ok(updated)
+        Ok(())
     }
 
     /// Rename or recolour a printer, bind its model, or set its camera. Only these fields: its address and driver
@@ -1527,7 +1561,9 @@ impl Farm {
 /// One printer's line for the wall: what is true now, from the collector's own cached tick.
 fn summarize(p: &Printer, first: &str, now: f64) -> Value {
     let s: CollectorStatus = p.state.lock().map(|g| g.clone()).unwrap_or_default();
-    let tick = s.last_tick.clone().unwrap_or(Value::Null);
+    let mut tick = s.last_tick.clone().unwrap_or(Value::Null);
+    // a printer that is off says job state "unknown", not the "printing" of its last reading
+    crate::api::workspace::as_heard(&mut tick, &s, now);
     let point = &tick["point"];
     let job = &tick["job"];
     let progress = job["progress"].as_f64();
@@ -1692,7 +1728,10 @@ pub fn follow_of(p: &Printer) -> Value {
         });
     }
     let s: CollectorStatus = p.state.lock().map(|g| g.clone()).unwrap_or_default();
-    follow_from(&s.last_tick.unwrap_or(Value::Null))
+    let mut tick = s.last_tick.clone().unwrap_or(Value::Null);
+    // the model of a printer that is off does not follow a print
+    crate::api::workspace::as_heard(&mut tick, &s, crate::model::now());
+    follow_from(&tick)
 }
 
 /// What a tick says about the print the model follows (the live one, or one the recorder held: ).
@@ -1716,14 +1755,15 @@ pub fn position_is_live(p: &Printer) -> bool {
     let live_xy = crate::driver::open(&p.cfg)
         .map(|d| d.capabilities().live_xy)
         .unwrap_or(true);
+    // read as heard, so a printer that is off is not "printing"
     let job_state = p
         .state
         .lock()
         .ok()
         .and_then(|g| {
-            g.last_tick.as_ref()?["job"]["state"]
-                .as_str()
-                .map(str::to_owned)
+            let mut tick = g.last_tick.clone()?;
+            crate::api::workspace::as_heard(&mut tick, &g, crate::model::now());
+            tick["job"]["state"].as_str().map(str::to_owned)
         })
         .unwrap_or_default();
     xy_is_live(&p.cfg.driver, live_xy, &job_state)

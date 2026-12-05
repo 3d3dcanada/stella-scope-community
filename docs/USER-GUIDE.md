@@ -1,6 +1,6 @@
 # Stella Scope user guide
 
-Stella Scope watches your 3D printers, one or a whole farm. It shows each printer live (temperatures, progress, camera and a 3D picture that moves with the print), keeps a queue of files for them, counts your spools, tells you when something needs you, and records everything so you can rewind. It works with Klipper printers (Voron and others), Prusa printers (PrusaLink) and FlashForge printers (Adventurer 5M). Nothing leaves your computer: there is no account and no cloud.
+Stella Scope watches your 3D printers, one or a whole farm. It shows each printer live (temperatures, progress, camera and a 3D picture that moves with the print), keeps a queue of files for them, counts your spools, tells you when something needs you, and records everything so you can rewind. It works with Klipper printers (Voron and others), Prusa printers (PrusaLink) and FlashForge printers (Adventurer 5M). There is no account and no cloud: your printers, recordings and files stay on your computer. The only things that go out are the ones you choose: a 3D model you ask for, a message you send as feedback, and, if you leave it on, a look once a day for a new version (see [New versions](#new-versions)).
 
 This guide is inside the program. Open it any time from the farm wall: More, Help.
 
@@ -69,7 +69,7 @@ Turn **LAN mode** on at the printer's screen first. The **check code** is shown 
 
 ![Step 2 for a FlashForge: the check code from the printer's screen.](/help/img/add-printer-flashforge.jpg)
 
-If the printer does not answer, see Troubleshooting below.
+If the test does not connect, Stella Scope says what to check: the brand, the port, the key or the password. If the printer does not answer at all, see Troubleshooting below.
 
 ## A printer's page
 
@@ -110,6 +110,10 @@ A print in **Print history** opens its report: how it ended, the print time, the
 ### Health
 
 **Health** on the rail shows what changes slowly, over time: how alike the two belts answer (each Compare belts run), each axis's resonance (a belt going slack lowers it), each motor driver's current and any warning it raised, and how fast each heater heats up against its own usual.
+
+### Its 3D model
+
+A printer with no 3D model shows a line on its page: **Choose a model** opens the list of machines; **Not now** hides the line for that printer. A printer with a model has **Change model** beside it. The Assembly page names the model in use, the file it came from and where it was got.
 
 ### Look
 
@@ -177,9 +181,15 @@ The **failure watch** is coming soon and is not part of this version. It will lo
 
 Printer controls (heat, move, start, pause, cancel and the rest) are on once Stella Scope is set up from the desktop window. Each one that changes the printer is shown to you first, with the exact command, and goes out once. If a control says **Printer controls are switched off**, Stella Scope was started with controls off: open the settings file (`~/.config/ca.threedthreed.stellascope/stella-scope.json`), set `controls_enabled` to `true` and restart Stella Scope.
 
+## New versions
+
+The first time Stella Scope starts it asks, once, whether it may look for a new version once a day; the box is ticked. A look asks GitHub for the newest release of Stella Scope's public page, and nothing else is sent: no printer, no name, no number for your computer, not even the version you run. It never downloads or installs anything. When there is a newer version, the farm wall and a printer's page show one line with a **What is new** link to its page; **Not now** hides the line until the version after it. If the internet is down, nothing is shown and it looks again the next day.
+
+Help, at the top, has the same choice and **Look for a new version now**. Untick the box and Stella Scope never looks. After an update, the first start shows what is new in that version, once.
+
 ## Feedback
 
-All pages › Feedback on a printer's page, or More › Feedback on the farm wall. Write what works, what does not or what you would add, and press Send. It goes to 3D3D with the app's version and your computer's system; leave the box ticked to also say how many printers of each kind you run (never their names, addresses or files). Nothing is sent before you press Send. Leave an email if you want an answer. You get a reference number back.
+All pages › Feedback on a printer's page, or More › Feedback on the farm wall. Write what works, what does not or what you would add, and press Send. It goes to 3D3D with the app's version and your computer's system; leave the box ticked to also say how many printers of each kind you run (never their names, addresses or files). Nothing is sent before you press Send. Leave an email if you want an answer. You get a reference number back. To write where other people can read it too, the same page has **Report a problem on GitHub** and **See what is planned**, which open Stella Scope's public page in your browser.
 
 ## Licence
 
@@ -203,14 +213,26 @@ More, **About** shows the version, who made Stella Scope and how to reach 3D3D (
 
 ### A printer is offline
 
-A tile that says **Offline** or **Not answering** shows when it was **Last heard**. Check, in this order:
+A printer that is off says **Offline** or **Not answering** on its page, its tile and the phone, with when it was **Last heard**. Its old readings are not shown, and it never says printing. Check, in this order:
 
 - The printer is on and on the same network as this computer. Open its address in a web browser on this computer to be sure.
-- The address has not moved. Routers hand out new addresses; give the printer a fixed one. Open More, Printers, **Settings**: to change an address, remove the printer and add it again. Its recordings are kept.
+- The address has not moved. Routers hand out new addresses. Press **Look for it** on the printer: Stella Scope asks before it searches your network, shows the address it found, and saves it only when you press again. Its recordings are kept. To stop it moving, give the printer a fixed address in your router.
 - Prusa: the user name and password are the ones in the printer's PrusaLink settings. FlashForge: LAN mode is on and the check code is exact.
 - A weak Wi-Fi link (2.4 GHz) makes a printer drop out now and then. It comes back by itself.
 
 ![A printer that is off: the tile says Offline and when it was last heard.](/help/img/printer-offline.jpg)
+
+### The window stays empty
+
+The window shows its top bar and "Connecting to the printer…" and nothing else:
+
+- When the window opens it says "Looking for Stella Scope on this computer…" with the seconds, for up to a minute, and goes on by itself when Stella Scope answers.
+- If Stella Scope is not answering, the window says so and tries again by itself; press **Try again** to try at once.
+- If it says part of Stella Scope did not load, it loads it again by itself a few seconds later.
+- If a printer's 3D model is missing or slow, after 90 seconds the page says which, and the rest of the page works.
+- Still empty after a minute: close the window and open Stella Scope again from the applications menu. To see whether it is answering, open `http://127.0.0.1:7420` in a web browser on this computer.
+
+If it keeps happening, send Feedback (or write to info@3d3d.ca) and say what was open at the time.
 
 ### The camera is black
 
@@ -220,7 +242,7 @@ A tile that says **Offline** or **Not answering** shows when it was **Last heard
 
 ### The 3D model is not drawn
 
-A tile that says **No 3D model on this computer yet** has its picture but not its model. Press **Get the 3D model** on that tile and Stella Scope downloads that one model, from its maker's own address or from 3D3D's download server (the Prusa CORE One L, CORE One, MK3S+ and MINI), and keeps it only if its checksum matches. Nothing downloads by itself. A printer with no model in the list shows its picture or ring; choose a model in the printer's settings, or open More, **Printer models**.
+A tile that says **No 3D model on this computer yet** has its picture but not its model. Press **Get the 3D model** on that tile and Stella Scope downloads that one model, from its maker's own address or from 3D3D's download server (the Prusa CORE One L, CORE One, MK3S+ and MINI), and keeps it only if its checksum matches. Nothing downloads by itself. A printer with no model in the list shows its picture or ring; press **Choose a model** on the printer's page, or open More, **Printer models**.
 
 ![A tile with no 3D model on this computer yet, with the button that gets it.](/help/img/no-model.jpg)
 

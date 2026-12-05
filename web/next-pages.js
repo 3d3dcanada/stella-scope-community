@@ -13,6 +13,9 @@ import {printReport} from './next-report.js';
 let ctx=null;const live=new Set();
 export const pageCtx=()=>ctx;   // the page context, for the modules that build pages of their own (next-calibrate.js)
 export function initPages(c){ctx=c;}
+// a printer that is off has no current readings. The tick still carries its last ones, so a page that read them
+// straight said "NOW 208°" and a position for a printer switched off minutes ago (the dials on the machine already showed a dash).
+const gone=()=>['off','service','checking','klipper'].includes(ctx.state.mode),heard=k=>gone()?{temp:null,target:null,power:null}:ctx.state.readings[k];
 // Open sheets that show live values register a painter; next.js calls paintPages() on every render.
 export function paintPages(){for(const f of live)try{f();}catch{}}
 const finite=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
@@ -223,7 +226,7 @@ function paintSection(e){const sc=ctx.scene(),asm=assemblyOf(e),wrap=el('div','n
  const row=el('div','nx-row');
  if(asm){const seg=segmented(['part','all'],'part',v=>{whole=v==='all';status.textContent=whole?`Colours go to all ${asm.members.length} parts`:'';},v=>v==='part'?'This part':'Whole '+asm.name.replace(/:\d+$|\s*\(.*?\)/g,'').toLowerCase());row.append(seg);}
  row.append(status);wrap.append(row);return section('Colour',wrap);}
-function heaterPanel(body,which){const r=()=>ctx.state.readings[which],id=which==='nozzle'?'extruder':'heater_bed';
+function heaterPanel(body,which){const r=()=>heard(which),id=which==='nozzle'?'extruder':'heater_bed';
  // the target is the kit's control (nozzle 5°, bed 1°), sent once when the hand lets go; a turn past the service's limit is sent as the limit
  const lim=HEAT_MAX[which],k=ctl(which,{value:0,now:null,onSet:v=>{if(v>lim){v=lim;k.spec.value=v;k.paint();}return ctx.send('set_heater',{target:id,value:v});}});tip(k.el,which==='nozzle'?'Nozzle target':'Bed target','Press and hold, then turn; letting go sends it once.');
  const T=stat('NOW'),G=stat('TARGET'),P=stat('HEATER OUTPUT');const hero=el('div','nx-part-hero');hero.append(k.el,statGrid(T,G,P));body.append(hero);
@@ -241,7 +244,7 @@ function heaterPanel(body,which){const r=()=>ctx.state.readings[which],id=which=
   let held=0;for(let i=hist.length-1;i>=0;i--){const q=hist[i];if(q[1]===null||Math.abs(q[1]-x.target)>2)break;held=last[0]-q[0];}
   HOLD.set(held<30?'—':held<600?`${Math.floor(held/60)} min ${Math.round(held%60)} s`:'10+ min',{note:which==='bed'?'a thick plate wants about 10 min before a mesh':'at the target within 2°',tone:which==='bed'&&held>=600?'ok':''});};
  return ()=>{sp();const x=r(),h=heatColor(x.temp,x.target,which);heatFacts(x);for(const b of quick.children)b.toggleAttribute('data-on',Number(b.dataset.v)===Math.round(x.target||0));k.setUnknown(x.target===null||x.target===undefined);k.setNow(finite(x.temp));if(finite(x.target)!==null)k.set(x.target);k.setLocked(ctx.can('set_heater')?'':ctx.why('set_heater'));
-  T.set(fmtTemp(x.temp),{tone:h.tone==='danger'?'alarm':''});G.set(x.target>0?fmtTemp(x.target):'off');P.set(x.power===null||x.power===undefined?'—':Math.round(x.power*100)+' %',{note:'commanded, not measured watts'});};}
+  T.set(fmtTemp(x.temp),{tone:h.tone==='danger'?'alarm':''});G.set(finite(x.target)===null?'—':x.target>0?fmtTemp(x.target):'off');P.set(x.power===null||x.power===undefined?'—':Math.round(x.power*100)+' %',{note:'commanded, not measured watts'});};}
 function bedPanel(T){const paint=heaterPanel(T.heater,'bed'),Z=stat('Z OFFSET'),Q=stat('GANTRY');T.heater.append(statGrid(Z,Q));
  const sheetPaint=sheetPicker(T.sheet),bsPaint=babystep(T.sheet);
  // Mesh: the full mesh Klipper has saved (what print_start loads), never an adaptive one.
@@ -485,7 +488,7 @@ function heatDeck(which){const nz=which==='nozzle',id=nz?'extruder':'heater_bed'
  // readings beside it as plain lines, the graph of the last ten minutes the whole width under them.
  const T=stat('NOW'),G=stat('TARGET'),P=stat('HEATER POWER'),figs=el('div','nx-ht-figs'),top=el('div','nx-ht-top');figs.append(T.el,G.el,P.el);side.append(figs);top.append(c.el,side);root.append(top,th.el);
  return {el:root,set(x,locked){c.setUnknown(x.target===null||x.target===undefined);c.setNow(finite(x.temp));if(finite(x.target)!==null&&!c.el.classList.contains('live'))c.set(x.target);c.setLocked(locked);
-  th.set(x);const h=heatColor(x.temp,x.target,which);T.set(fmtTemp(x.temp),{tone:h.tone==='danger'?'alarm':''});G.set(x.target>0?fmtTemp(x.target):'off');P.set(finite(x.power)===null?'—':Math.round(x.power*100)+' %');}};}
+  th.set(x);const h=heatColor(x.temp,x.target,which);T.set(fmtTemp(x.temp),{tone:h.tone==='danger'?'alarm':''});G.set(finite(x.target)===null?'—':x.target>0?fmtTemp(x.target):'off');P.set(finite(x.power)===null?'—':Math.round(x.power*100)+' %');}};}
 export function pageThermal(){sheet({title:'Heat & fans',eyebrow:'THERMAL',icon:'i-nav-thermal',wide:true,build:body=>{
  const n=heatDeck('nozzle'),b=heatDeck('bed'),g=el('div','nx-ht-grid');g.append(n.el,b.el);
  const part=ctl('part',{value:0,onSet:v=>ctx.send('set_fan',{value:v/100})}),hot=ctl('hotend',{value:0,readOnly:true,onTap:()=>openPartByKey('hotend_fan')}),ctrl=ctl('board',{value:0,readOnly:true,onTap:()=>openPartByKey('controller_fan')});
@@ -498,7 +501,7 @@ export function pageThermal(){sheet({title:'Heat & fans',eyebrow:'THERMAL',icon:
  body.append(g,ctx.has('fan')||ctx.has('klipper')?section('Fans',fr):section('Fans',rpm),el('p','nx-note',ctx.has('klipper')?'The graphs show the last ten minutes. A fan figure is the speed Klipper asked for, not a measured speed.':'The graphs show the last ten minutes.'));
  const lk=ctx.can('set_heater')?'':ctx.why('set_heater');
  return ()=>{const r=ctx.state.readings,h=ctx.state.hist,stale=document.body.hasAttribute('data-stale'),lock=ctx.can('set_heater')?'':ctx.why('set_heater');
-  n.set({temp:r.nozzle.temp,target:r.nozzle.target,power:r.nozzle.power,history:h.nozzle,stale},lock);b.set({temp:r.bed.temp,target:r.bed.target,power:r.bed.power,history:h.bed,stale},lock);
+  n.set({...heard('nozzle'),history:h.nozzle,stale},lock);b.set({...heard('bed'),history:h.bed,stale},lock);
   for(const [k,[c]] of Object.entries(fans)){const f=stale?{speed:null}:r.fans[k],v=f?.speed;c.setUnknown(v===null||v===undefined);if(finite(v)!==null)c.set(Math.round(v*100));}
   part.setLocked(ctx.can('set_fan')?'':ctx.why('set_fan'));
   if(!ctx.has('fan')&&!ctx.has('klipper')){const R=v=>finite(v)===null?null:Math.round(v).toLocaleString()+' rpm',pf=R(r.fans.part?.rpm),hf=R(r.fans.hotend?.rpm);rpm.hidden=!(pf||hf);rpm.textContent=[pf&&'Part fan '+pf,hf&&'Hotend fan '+hf].filter(Boolean).join('  ·  ')+(pf||hf?'. Measured by the printer.':'');}};}});}
@@ -525,13 +528,36 @@ export function pageSignals(){sheet({title:'Signals',eyebrow:'EVERY RECORDED SIG
   const key=f+'|'+rows.length+'|'+(point()?.ts||0);if(key===last)return;last=key;count.textContent=`${rows.length} of ${all.length} signals · newest sample ${point()?.ts?ago(point().ts):'—'}`;
   list.replaceChildren();let obj=null;for(const s of rows.slice(0,400)){const n=plainSignal(s.object,s.field);if(s.object!==obj){obj=s.object;const h=el('div','nx-sig-obj',n.object);h.append(el('small','nx-sig-raw',s.object));list.append(h);}const r=el('div','nx-raw-row'),nm=el('span','nx-sig-name',n.field);nm.append(el('small','nx-sig-raw',s.field));r.append(nm,el('b','',formatSignal(s.object,s.field,s.value)));list.append(r);}};
  q.addEventListener('input',()=>{last='';paint();});return paint;}});}
+// one offline period on the Alerts page runs from the printer's offline row to the connection row that follows it.
+// Stella's replay read "299 MOTOR WARNINGS" in red, each row the raw flag list in JSON. Those rows are the
+// recorder's driver_status notes for an open-load flag alone, which it calls "usually harmless at standstill or slow moves"
+// (src/collector.rs, driver_message gives None for them); its real warnings are driver_warning rows, in plain words, and the page
+// never counted those. Now the warnings are the driver_warning rows and the open-load notes are only counted.
+export function driverAlerts(ev){return {warn:ev.filter(e=>e.kind==='driver_warning').map(e=>({kind:'driver',ts:e.ts,message:String(e.message||'').replace(/^Stella: /,'')})),   // the recorder's "Stella:" is a placeholder for the printer's name
+ quiet:ev.filter(e=>e.kind==='driver_status'&&/"flags":\s*\[\s*"/.test(e.message||'')).length};}
+// The same note on the Timeline, in words: which motors, which coil, and that it is usually harmless (it was the JSON flag list).
+export function driverWords(m=''){const i=m.indexOf(': [');if(!/^Motor driver open-load flag only/.test(m)||i<0)return m;let rows;try{rows=JSON.parse(m.slice(i+2));}catch{return m;}
+ const on=rows.filter(r=>r.flags?.length).map(r=>`${r.motor} (${r.flags.map(f=>({ola:'coil A',olb:'coil B'}[f]||f)).join(' and ')})`);
+ return `Open load noted on ${on.join(', ')||'no motor'}. Usually harmless while a motor stands still or moves slowly.`;}
+// A recording made before this build has an offline row at every start that carries no error ("Stella Scope is recording this printer"):
+// nothing had failed, so it is read as the connection row it should have been.
+export const realOff=e=>e.kind==='printer_offline'&&!/^Stella Scope is recording/.test(e.message||'');
+export function offPeriods(ev){const out=[];let off=null;
+ for(const e0 of ev){const e=e0.kind==='printer_offline'&&!realOff(e0)?{...e0,kind:'connection'}:e0;if(e.kind==='printer_offline'){if(!off)off={kind:'offline',ts:e.ts,end:null,message:e.message};}else if(e.kind==='connection'&&off){off.end=e.ts;out.push(off);off=null;}}
+ if(off)out.push(off);return out;}
+// the offline row kept the network client's own error ("cannot reach Moonraker ... os error 111 ... set
+// STELLA_MOONRAKER_API_KEY"); the Timeline says what it means instead, as the farm's tile does (next-farm.js plainDetail). A login is
+// matched on the status itself, not on the bare "401/403" every such message ends with.
+export function offWords(m=''){if(/(status:? |HTTP )40[13]\b|unauthori|forbidden/i.test(m))return 'The printer stopped answering: it asks for a login. Type its key in the printer\'s Settings.';
+ if(/\b503\b|klippy|not ready/i.test(m))return 'The printer answers, but Klipper on it is not ready.';
+ return 'The printer stopped answering. Check that it is on and on the network; Stella Scope keeps asking and notes when it answers again.';}
 export function pageTimeline(){sheet({title:'Timeline',eyebrow:'EVERYTHING THE PRINTER SAID',icon:'i-nav-timeline',wide:true,build:body=>{
  let kind='all';const list=el('div','nx-tl'),seg=segmented(['all','command','response','alert'],kind,v=>{kind=v;draw();},v=>({all:'All',command:'Commands',response:'Replies',alert:'Alerts'}[v]));body.append(seg,list);let rows=[];
  const draw=()=>{list.replaceChildren();const keep=rows.filter(e=>kind==='all'||(kind==='alert'?!['command','response','connection','recorder'].includes(e.kind):e.kind===kind));let day='';
   for(const e of keep.slice(0,300)){const d=new Date(e.ts*1000),ds=d.toLocaleDateString();if(ds!==day){day=ds;list.append(el('div','nx-tl-day',ds));}
-   const r=el('div','nx-tl-row');r.dataset.kind=e.kind;r.append(el('span','nx-tl-time',d.toLocaleTimeString()),el('span','nx-tl-kind',e.kind.replace('_',' ')),el('span','nx-tl-msg',e.message||''));list.append(r);}
+   const r=el('div','nx-tl-row');r.dataset.kind=e.kind;r.append(el('span','nx-tl-time',d.toLocaleTimeString()),el('span','nx-tl-kind',e.kind.replace('_',' ')),el('span','nx-tl-msg',e.kind==='printer_offline'?offWords(e.message):e.kind==='driver_status'?driverWords(e.message):e.message||''));list.append(r);}
   if(!keep.length)list.append(el('p','nx-note','Nothing of this kind recorded yet.'));};
- getJson('/api/events?limit=500').then(d=>{rows=(d.events||[]).filter((e,i,a)=>!(e.kind==='printer_offline'&&a[i-1]?.kind==='printer_offline'));draw();}).catch(e=>list.append(el('p','nx-note',e.message)));}});}
+ getJson('/api/events?limit=500').then(d=>{rows=(d.events||[]).map(e=>e.kind==='printer_offline'&&!realOff(e)?{...e,kind:'connection'}:e).filter((e,i,a)=>!(e.kind==='printer_offline'&&a[i-1]?.kind==='printer_offline'));draw();}).catch(e=>list.append(el('p','nx-note',e.message)));}});}
 export function pageParts(filter=null){sheet({title:filter==='electronics'?'Electronics':'Parts',eyebrow:filter==='electronics'?'BOARDS, HOST AND FANS':'WHAT IS FITTED',icon:filter==='electronics'?'i-nav-electronics':'i-nav-parts',wide:true,build:body=>{
  const sc=ctx.scene(),q=el('input','nx-input');q.type='search';q.placeholder='Find a part';q.setAttribute('aria-label','Find a part');const list=el('div','nx-parts');body.append(q,list);
  if(!sc?.entries?.length){list.append(el('p','nx-note',globalThis.__stellaRun||window.__stellaNoClassic?'This printer is drawn from its maker\'s CAD, part by part. Click any part of the machine: its name and the page that shows it live open.':document.body.dataset.scene==='off'?'This list comes from the detailed drawing of the printer, which is off on this computer. Click any part of the model instead: its name and the page that shows it live open.':'The 3D model is still loading.'));return;}
@@ -625,16 +651,18 @@ export function pageAlerts(){sheet({plain:true,title:'Alerts',eyebrow:'THE LAST 
  const list=el('div','nx-tl');body.append(section('What happened',list),el('p','nx-note',kp?'From Stella Scope\'s own event log. Resent data is what the printer\'s boards had to send twice in the last two hours. A little after a restart is normal; a steady climb points at a loose USB or CAN wire.':'From Stella Scope\'s own event log.'));
  const now=Date.now()/1000,from=now-7*86400;
  getJson(`/api/events?from=${from}&to=${now}`).then(d=>{const ev=(d.events||[]).slice().sort((a,b)=>a.ts-b.ts),periods=[];
-  // Offline: printer_offline events a minute and a half or less apart are one period.
-  let off=null;for(const e of ev){if(e.kind!=='printer_offline')continue;if(off&&e.ts-off.end<=90)off.end=e.ts;else{if(off)periods.push(off);off={kind:'offline',ts:e.ts,end:e.ts,message:e.message};}}if(off)periods.push(off);
-  const drv=!kp?[]:ev.filter(e=>e.kind==='driver_status'&&/"flags":\s*\[\s*"/.test(e.message||'')).map(e=>({kind:'driver',ts:e.ts,message:e.message}));
+  // the recorder writes one offline row when the printer stops answering and a connection row when it answers
+  // again, so a period runs from the one to the other. It ended at its own first row, and a printer off all night read "10 s".
+  periods.push(...offPeriods(ev));
+  const span=p=>(p.end??(gone()?now:p.ts))-p.ts;
+  const {warn:drv,quiet}=kp?driverAlerts(ev):{warn:[],quiet:0};
   const kl=!kp?[]:ev.filter(e=>e.kind==='response'&&KLIPPER_TROUBLE.test(e.message||'')).map(e=>({kind:'klipper',ts:e.ts,message:e.message}));
   const rec=ev.filter(e=>e.kind==='recorder').map(e=>({kind:'recorder',ts:e.ts,message:e.message}));
-  S.off.set(String(periods.length),{note:periods.length?'longest '+fmtDuration(Math.max(...periods.map(p=>p.end-p.ts))+10):'none recorded',tone:periods.length?'warn':'ok'});
-  S.drv?.set(String(drv.length),{tone:drv.length?'alarm':'ok',note:drv.length?'warning flags from a motor driver':'no warning flags'});S.kl?.set(String(kl.length),{tone:kl.length?'alarm':'ok'});S.rec.set(String(rec.length),{note:'Stella Scope restarts'});
+  S.off.set(String(periods.length),{note:periods.length?'longest '+fmtDuration(Math.max(...periods.map(span))):'none recorded',tone:periods.length?'warn':'ok'});
+  S.drv?.set(String(drv.length),{tone:drv.length?'alarm':'ok',note:drv.length?'warning flags from a motor driver':quiet?`no warning flags; ${quiet} open-load notes, usually harmless at standstill`:'no warning flags'});S.kl?.set(String(kl.length),{tone:kl.length?'alarm':'ok'});S.rec.set(String(rec.length),{note:'Stella Scope restarts'});
   const all=[...periods,...drv,...kl,...rec].sort((a,b)=>b.ts-a.ts);list.replaceChildren();let day='';
   for(const e of all.slice(0,300)){const d=new Date(e.ts*1000),ds=d.toLocaleDateString();if(ds!==day){day=ds;list.append(el('div','nx-tl-day',ds));}const r=el('div','nx-tl-row');r.dataset.kind=e.kind;
-   r.append(el('span','nx-tl-time',d.toLocaleTimeString()),el('span','nx-tl-kind',e.kind),el('span','nx-tl-msg',e.kind==='offline'?`Printer not answering for ${fmtDuration(e.end-e.ts+10)}.`:e.message));list.append(r);}
+   r.append(el('span','nx-tl-time',d.toLocaleTimeString()),el('span','nx-tl-kind',e.kind),el('span','nx-tl-msg',e.kind!=='offline'?e.message:e.end!==null?`Printer not answering for ${fmtDuration(span(e))}.`:gone()?`Printer not answering since then, ${fmtDuration(span(e))} so far.`:'Printer stopped answering; the recording ends before it answered again.'));list.append(r);}
   if(!all.length)list.append(el('p','nx-note','Nothing to report in the last seven days of the recording.'));
   if(d.limit&&(d.events||[]).length>=d.limit)list.append(el('p','nx-note',`Only the newest ${d.limit} events are read; older trouble in the week may be missing here.`));})
  .catch(e=>list.append(el('p','nx-note','Events unavailable: '+e.message)));
@@ -674,16 +702,25 @@ export function pageJournal(prefill=null){import('./service-core.js').then(({val
   draw();}});});}
 
 // ---------- assembly: every model the 3D view is built from ----------
+// The one button that chooses a model, as on the printer's empty 3D view (web/next-models.js stageTabs); only where models can be managed.
+async function choose(list,m){const info=await fetch('/api/printers',{cache:'no-store'}).then(r=>r.json()).catch(()=>({}));const me=(info.printers||[]).find(p=>p.id===m?.id);
+ if(info.writable&&info.token&&me)list.append(button({icon:'i-printers',label:me.cad_model?'Change model':'Choose a model',kind:'primary',size:'row',title:me.cad_model?'Change model':'Choose a model',does:'Lists the real CAD that exists, with each licence, then what is fitted to the machine.',onPress:()=>import('./next-models.js').then(({modelsSheet})=>modelsSheet({token:info.token,pick:me,onPicked:()=>{}}))}));}
 export function pageAssembly(){sheet({title:'Assembly',eyebrow:'THE CAD THE 3D VIEW IS DRAWN FROM',icon:'i-nav-assembly',wide:true,build:body=>{const list=el('div','nx-asm');body.append(list);
  getJson('/api/assets').then(async d=>{const as=d.assets||[];
   // a catalogue machine (every demo printer, any printer given a model) is drawn from the catalogue's CAD, not from an
   // imported asset; the page said "No models in the library" under a machine drawn from 1,336 parts. It shows that model and its licence.
-  if(!as.length){try{const m=await getJson('/api/model'),cat=(await getJson('/api/printer-models')).models?.find(x=>x.id===m.model);
+  // a chosen model not yet downloaded read "PRINTER MODEL · INSTALLED" (installed is false, and the word was the
+  // fallback), and a printer with no model read "No models in the library." with nothing to press. Both now say what is true and offer
+  // the same Choose a model the printer's empty 3D view offers.
+  if(!as.length){let m=null;try{m=await getJson('/api/model');const cat=(await getJson('/api/printer-models')).models?.find(x=>x.id===m.model);
     if(cat){const c=el('article','nx-asm-card'),dl=el('dl','nx-specs'),f=(k,v)=>{if(v!=null&&v!==''){dl.append(el('dt','',k),el('dd',/^[\d.,]+$/.test(String(v))?'nx-led-dd':'',String(v)));}};
-     c.append(el('span','nx-sheet-eyebrow','PRINTER MODEL · '+(cat.installed?.origin||'installed').toUpperCase()),el('h3','',cat.label||cat.id));
-     f('Parts',cat.parts);f('Size',cat.size_mm?cat.size_mm+' mm':null);f('Licence',cat.licence?.text);f('Author',cat.licence?.author);f('Moves with the printer',cat.motion?'yes':'no');c.append(dl,el('p','nx-note',cat.licence?.words||''));list.append(c);
+     // the eyebrow read "THE AUTHOR'S PUBLISHED ADDRESS" and the card named no file; it lists where the CAD comes from and what is fitted
+     c.append(el('span','nx-sheet-eyebrow','PRINTER MODEL · '+(cat.installed?'ON THIS COMPUTER':'NOT ON THIS COMPUTER YET')),el('h3','',cat.label||cat.id));
+     f('Parts',cat.parts);f('Size',cat.size_mm?cat.size_mm+' mm':null);f('Licence',cat.licence?.text);f('Author',cat.licence?.author);f('Moves with the printer',cat.motion?'yes':'no');
+     f('Source file',cat.from_author);f('Got from',cat.installed?.origin);f('Fitted',(m.scene?.options||[]).map(o=>o.label).filter(Boolean).join(', '));c.append(dl,el('p','nx-note',cat.licence?.words||''));list.append(c);
+     if(!cat.installed){list.append(el('p','nx-note','This model is chosen for the printer but its files are not on this computer, so the 3D view cannot draw it yet. Get it from the printer\'s tile on the farm, or here.'));await choose(list,m);}
      list.append(el('p','nx-note','Models you import (STEP, STL, GLB) are listed here too.'));return;}}catch{}
-   list.append(el('p','nx-note','No models in the library.'));return;}
+   list.append(el('p','nx-note','This printer has no 3D model on this computer. Pick its machine from the catalogue, or import its own CAD (STEP, STL, GLB), and the parts it is drawn from are listed here.'));await choose(list,m);return;}
   for(const a of as){const c=el('article','nx-asm-card'),dl=el('dl','nx-specs'),f=(k,v)=>{if(v!=null&&v!==''){dl.append(el('dt','',k),el('dd',/^[\d.,]+$/.test(String(v))?'nx-led-dd':'',String(v)));}};   // a read number is an LED figure (Meshes)
   
    c.append(el('span','nx-sheet-eyebrow',(a.format||'').toUpperCase()+(a.status?' · '+String(a.status).toUpperCase():'')),el('h3','',a.name||a.id));
@@ -721,8 +758,8 @@ export function pageMotion(){sheet({title:'Motion & motors',eyebrow:'WHAT MOVES 
  const sp=sparks(body,[['motion_report','live_velocity',{label:'Head speed',unit:' mm/s',digits:0}],['motion_report','live_position.2',{label:'Z height',unit:' mm',digits:2}],['motion_report','live_extruder_velocity',{label:'Filament feed',unit:' mm/s',digits:2}]]);
  const grid=el('div','nx-motors');body.append(section('Motor drivers',grid),el('p','nx-note','Status of each motor driver (TMC2209) from the newest reading: current, whether it is stepping or holding, its current scale out of 31 and any warning flags. Tap one for its panel.'));
  const names={stepper_x:'B motor · X',stepper_y:'A motor · Y',stepper_z:'Z front left',stepper_z1:'Z back left',stepper_z2:'Z back right',stepper_z3:'Z front right',extruder:'Extruder'};let key='';
- return ()=>{sp();const r=ctx.state.readings,p=point();P.pos.set(['x','y','z'].map(a=>finite(r.position[a])===null?'—':r.position[a].toFixed(1)));P.vel.set(r.velocity===null?'—':Math.round(r.velocity)+' mm/s');
-  P.lim.set(r.maxVelocity===null?'—':`${Math.round(r.maxVelocity)} mm/s`,{note:r.maxAccel===null?'':`${Math.round(r.maxAccel)} mm/s² · Z ${p?.max_z_velocity??'—'} mm/s`});P.hom.set(r.homedAxes?r.homedAxes.toUpperCase():'none',{tone:r.homedAxes==='xyz'?'ok':'warn'});
+ return ()=>{sp();const r=ctx.state.readings,p=point(),off=gone();P.pos.set(['x','y','z'].map(a=>off||finite(r.position[a])===null?'—':r.position[a].toFixed(1)));P.vel.set(off||r.velocity===null?'—':Math.round(r.velocity)+' mm/s',{note:off?'no current reading':''});
+  P.lim.set(r.maxVelocity===null?'—':`${Math.round(r.maxVelocity)} mm/s`,{note:r.maxAccel===null?'':`${Math.round(r.maxAccel)} mm/s² · Z ${p?.max_z_velocity??'—'} mm/s`});P.hom.set(off?'—':r.homedAxes?r.homedAxes.toUpperCase():'none',{note:off?'no current reading':'',tone:off?'':r.homedAxes==='xyz'?'ok':'warn'});
   const hm=r.homed||{};jw.lock(!ctx.can('jog')?ctx.why('jog'):(hm.x&&hm.y&&hm.z)?'':'Home first: jogging needs X, Y and Z homed.');
   const k=JSON.stringify(p?.motors||null);if(k===key)return;key=k;grid.replaceChildren();
   // 0.6.2 no Z1 to Z3 rows on a printer whose config has no such steppers, and its one Z is just "Z"
@@ -1094,6 +1131,8 @@ export function pageCamera(){sheet({plain:true,title:'Camera',eyebrow:'LIVE',ico
  .catch(e=>{box.replaceChildren(el('p','nx-note',camWords(e.message)));});}});}
 // the owner 2026-10-25: the camera page printed "cannot reach Moonraker ... os error 111 ... set STELLA_MOONRAKER_API_KEY". Plain words, by what went wrong.
 function camWords(m){const t=String(m||'');
+ // Stella's replay said the camera "shows here by itself when it answers"; a recording never answers
+ if(/saved recording/i.test(t))return 'A saved recording keeps no camera picture.';
  if(/cannot reach|refused|timed? ?out|not answering|unreachable|no route/i.test(t))return 'The camera is not reachable: the printer is off or not on the network. It shows here by itself when the printer is on.';
  if(/401|403|unauthori|forbidden|api.?key/i.test(t))return 'The printer refused to share its camera. It needs its login: open Printers, then this printer\'s settings.';
  return 'The camera is not available right now. It shows here by itself when it answers.';}

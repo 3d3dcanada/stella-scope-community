@@ -635,6 +635,80 @@ fn next_ui_u03_load_header_and_readings_are_fixed_at_the_root() {
     }
 }
 
+/// the owner saw "a black bar up top and nothing loaded" . The start watch is served, is the first
+/// script of both pages (a classic script, so it runs when a module fails), the pages say when they have started, and the 3D
+/// printer's fallback says what happened instead of the old untrue "the model is over 100 MB".
+#[test]
+fn fix_wo01_the_start_is_watched_and_the_fallback_is_true() {
+    let text = |p: &str| String::from_utf8(crate::api::asset("GET", p).unwrap().body).unwrap();
+    let watch = text("/start-watch.js");
+    for marker in [
+        "window.stellaStarted=",
+        "Stella Scope on this computer is not answering",
+        "Part of Stella Scope did not load",
+        "Try again",
+    ] {
+        assert!(watch.contains(marker), "start watch: {marker}");
+    }
+    for page in ["/", "/farm"] {
+        let html = text(page);
+        let watch_at = html
+            .find(r#"<script src="/start-watch.js"></script>"#)
+            .unwrap_or_else(|| panic!("{page} loads the start watch"));
+        assert!(
+            html.find("type=\"module\"").is_none_or(|m| watch_at < m),
+            "{page}: the start watch comes before any module"
+        );
+    }
+    assert!(
+        text("/next.js").contains("window.stellaStarted?.()")
+            && text("/farm.js").contains("window.stellaStarted?.()")
+    );
+    let js = text("/next.js");
+    assert!(
+        !js.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .any(|l| l.contains("over 100 MB")),
+        "the untrue fallback line is gone (comments may still tell its story)"
+    );
+    for marker in [
+        "is missing from this computer, so the machine is not drawn",
+        "The 3D printer could not be loaded just now",
+        "The 3D printer is still loading",
+        "The 3D printer is turned off on this device",
+    ] {
+        assert!(js.contains(marker), "fallback: {marker}");
+    }
+}
+
+/// a printer that is off says so on its page, and the page and the farm tile offer to look for
+/// it; the search and the save are two separate presses on the printer's own routes.
+#[test]
+fn fix_wo03_an_off_printer_says_so_and_can_be_looked_for() {
+    let text = |p: &str| String::from_utf8(crate::api::asset("GET", p).unwrap().body).unwrap();
+    let next = text("/next.js");
+    for marker in [
+        "add('printer-off',",
+        "If it is on, it may have a new address on your network.",
+        "label:'Look for it'",
+        "off?'Printer off'",
+        "findAgain} from './next-farm.js'",
+    ] {
+        assert!(next.contains(marker), "printer page: {marker}");
+    }
+    let farm = text("/next-farm.js");
+    for marker in [
+        "export async function findAgain",
+        "'POST',`/api/printers/${encodeURIComponent(id)}/find`",
+        "'POST',`/api/printers/${encodeURIComponent(id)}/move`",
+        "Use this address",
+    ] {
+        assert!(farm.contains(marker), "find again: {marker}");
+    }
+    let wall = text("/farm.js");
+    assert!(wall.contains("sq('search','Look for it'") && wall.contains("t.find.hidden=!act.find"));
+}
+
 /// the printer's own pages are in the LED language. Their sheet bodies carry `.nx-ledscope` and nothing else changes (the stylesheet is scoped to it),
 /// a number that is set is the kit's control (Heat and fans: nozzle, bed and the three fans; the part panels; the Maintenance interval; the hotend fan's start temperature),
 /// the jog wheel and the Recording shuttle are the same relative wheel (a three-way switch of square keys for one click, one command on release, back to rest), and the
@@ -1060,4 +1134,173 @@ fn the_gauge_stacks_the_opened_tile_the_knob_and_the_belts_are_in_the_served_byt
     ] {
         assert!(body.contains(what), "{why}: {what}");
     }
+}
+
+/// Assembly says what is true of a printer's model and always offers the way to get one.
+#[test]
+fn fix_wo04_assembly_says_what_is_true_and_offers_a_model() {
+    let text = |p: &str| String::from_utf8(crate::api::asset("GET", p).unwrap().body).unwrap();
+    let pages = text("/next-pages.js");
+    for marker in [
+        "'NOT ON THIS COMPUTER YET'",
+        "This printer has no 3D model on this computer.",
+        "async function choose(list,m)",
+        "modelsSheet({token:info.token,pick:me",
+    ] {
+        assert!(pages.contains(marker), "assembly: {marker}");
+    }
+    assert!(
+        !pages.contains("'No models in the library.'"),
+        "the dead end with nothing to press is gone"
+    );
+    assert!(
+        !pages.contains("(cat.installed?.origin||'installed')"),
+        "a model that is not downloaded is never called installed"
+    );
+    // the stage keeps saying that a chosen model is not on this computer when the camera takes the stage
+    let models = text("/next-models.js");
+    assert!(models.contains("const why=st.model&&!st.installed?[...holder.childNodes]:[]"));
+    assert!(models.contains("el('div','nx-md-later nx-glass')"));
+    assert!(text("/next.css").contains(".nx-stagecard .nx-md-later{"));
+}
+
+/// a printer that is off shows no current readings on the pages that read the tick themselves (Heat & fans,
+/// the heater panels, Motion & motors); the tick still carries the last ones, and the phone walk showed "NOW 208°" and a position
+/// for a printer switched off. The pure parts (offline periods, plain words for the offline row) are tested in
+/// scripts/next-pages-tests.mjs.
+#[test]
+fn fix_wo04_an_off_printer_shows_no_current_readings_on_its_pages() {
+    let pages =
+        String::from_utf8(crate::api::asset("GET", "/next-pages.js").unwrap().body).unwrap();
+    for marker in [
+        "heard=k=>gone()?{temp:null,target:null,power:null}:ctx.state.readings[k]",
+        "function heaterPanel(body,which){const r=()=>heard(which),",
+        "n.set({...heard('nozzle'),history:h.nozzle,stale},lock);b.set({...heard('bed'),history:h.bed,stale},lock);",
+        "P.pos.set(['x','y','z'].map(a=>off||finite(r.position[a])===null?'—'",
+        "e.kind==='printer_offline'?offWords(e.message)",
+        "periods.push(...offPeriods(ev))",
+        "const {warn:drv,quiet}=kp?driverAlerts(ev):{warn:[],quiet:0};",
+        "e.kind==='driver_status'?driverWords(e.message)",
+    ] {
+        assert!(pages.contains(marker), "{marker}");
+    }
+    assert!(
+        !pages.contains("n.set({temp:r.nozzle.temp,"),
+        "the heat deck never reads the tick straight"
+    );
+    // Health counts an open-load note and raises only a real driver warning (Stella's replay, same walk)
+    let health =
+        String::from_utf8(crate::api::asset("GET", "/next-health.js").unwrap().body).unwrap();
+    assert!(health
+        .contains("for(const m of seen){const drift=Number(m.drift),[word,tone]=motorWord(m);"));
+    assert!(
+        health.contains("open-load note${flags===1?'':'s'}, usually harmless at standstill`,'']")
+    );
+    // the Materials labels are not cut on a phone (same walk)
+    let pro = String::from_utf8(crate::api::asset("GET", "/next-pro.css").unwrap().body).unwrap();
+    assert!(pro.contains(".nx-mp-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;align-items:end}"));
+    assert!(!pro
+        .contains("color:var(--sp-t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"));
+    // the grown tile of a printer that is off offers no Heat and no Cool (same walk); Plate cleared is in scripts/farm-wall-tests.mjs
+    let farm = String::from_utf8(crate::api::asset("GET", "/farm.js").unwrap().body).unwrap();
+    assert!(farm.contains("t.heatKey.hidden=t.coolKey.hidden=p.state==='offline';"));
+    // on a phone the stage's words keep clear of the dials and the camera key (same walk)
+    let css = String::from_utf8(crate::api::asset("GET", "/next.css").unwrap().body).unwrap();
+    assert!(
+        css.contains("body[data-layout=phone] .nx-stagecard .nx-md-empty{padding:190px 84px 16px}")
+    );
+    assert!(css.contains("body[data-layout=phone] .nx-stagecard .nx-md-later{left:8px;right:84px;"));
+    // and the X, Y, Z under the stage read a dash for a printer that is off, not its last position (same walk)
+    let next = String::from_utf8(crate::api::asset("GET", "/next.js").unwrap().body).unwrap();
+    assert!(next.contains("function paintPos(pos){const off=state.live&&document.body.hasAttribute('data-stale');if(off)pos=null;"));
+    assert!(
+        next.contains("const lz=v=>finite(state.readings?.layerZ)??v,lzOff=v=>off?null:lz(v);"),
+        "nor the last layer's Z"
+    );
+    assert!(next.contains("else if(!lastTick||stale)paintPos(null);"));
+    // a printer's name takes no "the" (Stella's replay read "There is no 3D model for the Stella yet.")
+    assert!(next.contains("`There is no 3D model for ${state.printerName||'this printer'} yet.`"));
+    // a silent stream (a replay) does not stop the page asking for the reading (Stella's replay, Heat & fans read NO READING)
+    assert!(next.contains("lastTick=r;tickAt=performance.now();"));
+    // the Camera page of a replay says a recording keeps no picture, not that it will show when it answers
+    assert!(pages.contains(
+        "if(/saved recording/i.test(t))return 'A saved recording keeps no camera picture.';"
+    ));
+    assert!(next.contains("(!state.live||sseOk&&performance.now()-tickAt<2000))return;"));
+}
+
+/// the picker is one press from a printer's page in every state, a printer with no model says so on its
+/// farm tile with the picker, and Assembly names the model's source file and what is fitted.
+#[test]
+fn fix_wo05_the_picker_is_one_press_away_and_assembly_names_the_source() {
+    let text = |p: &str| String::from_utf8(crate::api::asset("GET", p).unwrap().body).unwrap();
+    let models = text("/next-models.js");
+    assert!(
+        models.contains("label:'Change model',size:'row',title:'Change model'"),
+        "a chosen model not on this computer can be changed from the stage"
+    );
+    assert!(models.contains("is chosen for this printer but is not on this computer yet."));
+    assert!(
+        models.contains("if(hasCam){if(can)later();"),
+        "a printer with a camera and no model says so over the camera"
+    );
+    assert!(
+        models.contains("if(st.default&&!noClassic){if(!later())"),
+        "the first printer's plain plate says so too, and keeps listening for the model it gets"
+    );
+    assert!(
+        models.contains("label:'Not now'") && models.contains("localStorage.setItem(k,'1')"),
+        "the line can be put away for one printer"
+    );
+    let get = text("/next-getmodels.js");
+    for marker in [
+        "label:'Choose a model'",
+        "choose.hidden=st.state!=='none'||!ctx.token()||!ctx.choose;",
+        "'No 3D model for this printer yet. Everything else works without one.'",
+    ] {
+        assert!(get.contains(marker), "tile: {marker}");
+    }
+    let farm = text("/farm.js");
+    assert!(farm.contains("choose:()=>modelsSheet({token:farmToken,pick:t.p})"));
+    assert!(farm.contains("t.mdl.set(st||(!t.p.cad_model&&!t.p.scene_model?{state:'none'}:null));"));
+    let pages = text("/next-pages.js");
+    assert!(pages.contains("f('Source file',cat.from_author)"));
+    assert!(pages.contains("f('Fitted',(m.scene?.options||[])"));
+    assert!(!pages.contains("cat.installed.origin||'installed'"));
+    assert!(text("/next.css")
+        .contains(".nx-stagecard .nx-md-later>button{flex:none;white-space:nowrap}"));
+    assert!(
+        models.contains("catch(e){msg.textContent=(got.size?`${plural(got.size,'file')} kept. `:'')+e.message;again.hidden=false;}"),
+        "a failed download offers Try again"
+    );
+}
+
+/// the version pop-up comes before the walkthrough on both pages, a newer version is one quiet line on both,
+/// Help carries the choice and "Look for a new version now", Feedback has the two GitHub links, and links leave through the service.
+#[test]
+fn fix_wo06_new_version_line_popup_help_and_feedback_links() {
+    let text = |p: &str| String::from_utf8(crate::api::asset("GET", p).unwrap().body).unwrap();
+    let v = text("/next-version.js");
+    assert!(v.contains("box.checked=true"), "the pop-up's choice is yes");
+    assert!(
+        v.contains("not even this version"),
+        "the pop-up says what is sent"
+    );
+    assert!(
+        v.contains("post('/api/open',{url})"),
+        "links leave through the service"
+    );
+    assert!(v.contains("label:'Look for a new version now'"));
+    assert!(text("/next.js")
+        .contains("versionWelcome().then(()=>maybeTour('printer'));versionLine(alertHost());"));
+    assert!(text("/farm.js")
+        .contains("versionWelcome().then(()=>maybeTour('farm'));versionLine($('fm-version')"));
+    assert!(text("/farm").contains("<div id=\"fm-version\"></div>"));
+    assert!(include_str!(concat!(env!("STELLA_WEB"), "/help.js")).contains("m.versionHelp(doc)"));
+    let fb = text("/next-feedback.js");
+    assert!(fb.contains("outLink('Report a problem on GitHub',NEW_ISSUE)"));
+    assert!(fb.contains("outLink('See what is planned',ISSUES)"));
+    assert!(
+        text("/next.css").contains("body[data-layout=phone] .nx-alerts>.nx-vline{display:none}")
+    );
 }

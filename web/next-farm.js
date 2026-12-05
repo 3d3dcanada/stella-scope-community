@@ -21,6 +21,28 @@ const STATE_WORDS={idle:'Ready',printing:'Printing',paused:'Paused',heating:'Hea
 const call=(method,url,body,token)=>fetch(url,{method,headers:{...(body!==undefined?{'Content-Type':'application/json'}:{}),...(token?{'X-Stella-Control-Token':token}:{})},body:body===undefined?undefined:JSON.stringify(body)})
  .then(async r=>{const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||`Stella Scope answered with an error (${r.status}).`);return d;});
 const listPrinters=()=>fetch('/api/printers').then(r=>r.json());
+// a saved printer that does not answer may have been given a new address by the router. This asks the devices on
+// the network it was saved on who they are, only when pressed (never by itself: the owner's network has a printer bridge that must not be asked),
+// offers what answers as the same brand by its own name, and moves the printer there only on a second press. Its recording and settings stay.
+export async function findAgain(p,{after}={}){
+ const d=await listPrinters().catch(()=>({}));const row=(d.printers||[]).find(x=>p.id?x.id===p.id:x.default)||p,id=row.id,name=row.name||p.name||'This printer',brand=row.brand||BRAND[row.driver]||'printer';
+ const at=String(row.address||'').replace(/^https?:\/\//,'').replace(/\/+$/,'');
+ openModal({title:'Look for it on the network',icon:'i-search',build:(body,close)=>{
+  if(!d.token||!d.writable){body.append(el('p','nx-note','Printers are looked for from the Stella Scope window on the computer.'));return;}
+  const status=el('p','nx-note',`${name} does not answer at ${at||'its address'}. If it is on, your router may have given it a new address. Stella Scope can ask the devices on that network who they are: it only reads, and nothing on any printer is changed.`);
+  const results=el('div','nx-fm-list');
+  const go=button({icon:'i-search',label:'Look for it on the network',kind:'primary',size:'row',title:'Look for it on the network',does:`Looks at the addresses on the network ${name} was on for a ${brand} printer. Takes a few seconds.`,onPress:async()=>{
+   if(go.dataset.busy!==undefined)return;busy(go,true);results.replaceChildren();status.textContent='Looking…';
+   try{const r=await call('POST',`/api/printers/${encodeURIComponent(id)}/find`,{},d.token);
+    status.textContent=r.found.length?`${r.found.length} ${brand} printer${r.found.length>1?'s':''} answered on ${r.subnet}.x that ${r.found.length>1?'are':'is'} not in Stella Scope yet. If one is ${name}, use its address.`:`Nothing on ${r.subnet}.x answered as a ${brand} printer that is not already added. Check that ${name} is on and on the network; if it is on another network, remove it and add it again there.`;
+    for(const h of r.found){const item=el('div','nx-item');const t=el('div','nx-item-text');const where=String(h.address).replace(/^https?:\/\//,'');
+     t.append(el('div','nx-item-title',h.name||h.model||h.brand||brand),el('div','nx-item-sub',`${h.brand||brand} · ${where}${h.serial?' · '+h.serial:''}`));
+     const use=button({icon:'i-check',label:'Use this address',kind:'primary',size:'row',title:'Use this address',does:`Saves ${where} as the address of ${name} and connects to it there. Its recording and settings stay.`,onPress:async()=>{
+      busy(use,true);try{await call('POST',`/api/printers/${encodeURIComponent(id)}/move`,{address:h.address},d.token);toast(`${name} is at ${where} now.`,'ok');close();after?.();}
+      catch(e){status.textContent=e.message;}finally{busy(use,false);}}});
+     item.append(icon('i-printers'),t,use);results.append(item);}
+   }catch(e){status.textContent=e.message;}finally{busy(go,false);}}});
+  body.append(status,go,results);}});}
 const pretty=s=>String(s||'').replace(/^flashforge\s+/i,'').replace(/[-_]+/g,' ').replace(/\b[a-z]/g,c=>c.toUpperCase()).trim();
 const sentence=t=>{t=String(t||'').trim();return t?t[0].toUpperCase()+t.slice(1)+(/[.!?]$/.test(t)?'':'.'):t;};
 // a Prusa that has not given its name (its login comes first) was listed as just "PrusaLink", the name of the software it runs, so a person with
