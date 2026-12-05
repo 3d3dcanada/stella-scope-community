@@ -72,6 +72,7 @@ pub fn asset(method: &str, path: &str) -> Option<Response> {
         "/next-calibrate.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/next-calibrate.js")))),
         "/next-report.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/next-report.js")))),
         "/next-feedback.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/next-feedback.js")))),
+        "/next-version.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/next-version.js")))),
         "/next-health.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/next-health.js")))),
         "/next-pages.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/next-pages.js")))),
         // The farm wall: every printer of this service on one page.
@@ -102,6 +103,8 @@ pub fn asset(method: &str, path: &str) -> Option<Response> {
         "/pair.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/pair.js")))),
         "/manifest.webmanifest" => Some(Response::text(200,"application/manifest+json",include_str!(concat!(env!("STELLA_WEB"), "/manifest.webmanifest")))),
         "/printer-scope.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/printer-scope.js")))),
+        // the start watch, the first script of every page; it says why when the page cannot start.
+        "/start-watch.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/start-watch.js")))),
         "/paint.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/paint.js")))),
         "/next-core.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/next-core.js")))),
         "/next-gesture.js" => Some(Response::text(200,"text/javascript; charset=utf-8",include_str!(concat!(env!("STELLA_WEB"), "/next-gesture.js")))),
@@ -300,10 +303,10 @@ pub fn handle(
         if method != "GET" {
             return Response::json(405, json!({"error":"read-only; use GET"}));
         }
-        let job = status
-            .last_tick
-            .as_ref()
-            .map_or(Value::Null, |t| t["job"].clone());
+        // a printer that is off is not printing, whatever its last reading said, so the watch stops
+        let mut tick = status.last_tick.clone().unwrap_or(Value::Null);
+        workspace::as_heard(&mut tick, status, crate::model::now());
+        let job = &tick["job"];
         return Response::json(
             200,
             json!({"result":{"status":{"print_stats":{"state":job["state"],"filename":job["name"],"total_duration":job["duration"]}}}}),

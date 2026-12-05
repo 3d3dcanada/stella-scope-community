@@ -50,16 +50,18 @@ function getFiles(box,{items,token,done,doneLabel='Use this',later=null,extra=[]
   const msg=note('');msg.setAttribute('role','status');
   let ok=null;   // the licence tick, when one file is not under an open licence
   box.say=t=>{msg.textContent=t;};box.accepted=()=>!ok||ok.checked;   // for an extra button of the caller (installing a file the person downloaded)
-  const run=async(source,btns)=>{
+  // a failed download said why and left the person to find the button again; it offers Try again
+  let last=null;const again=button({icon:'i-play',label:'Try again',size:'row',title:'Try again',does:'Runs the same download again, with the same checks.',onPress:()=>{if(last)run(last.source,last.btns);}});again.hidden=true;
+  const run=async(source,btns)=>{last={source,btns};again.hidden=true;
     const todo=items.filter(i=>!got.has(i.kind+i.id));
     if(ok&&!ok.checked&&todo.some(i=>!i.bundled)){msg.textContent='Tick the box to say you have read the licence.';return;}
     btns.forEach(b=>busy(b,true));
     try{let n=0;for(const i of todo){n++;msg.textContent=`Getting ${n} of ${todo.length}: ${i.label}${i.bytes?` (${mb(i.bytes)})`:''}. A large file takes a minute.`;
         await call('POST',i.kind==='machine'?`/api/printer-models/${i.id}/install`:`/api/printer-models/options/${i.id}/install`,{source,accept_licence:i.bundled||!!ok?.checked},token);got.add(i.kind+i.id);}
       msg.textContent='';await done();}
-    catch(e){msg.textContent=(got.size?`${plural(got.size,'file')} kept. `:'')+e.message;}finally{btns.forEach(b=>busy(b,false));}};
+    catch(e){msg.textContent=(got.size?`${plural(got.size,'file')} kept. `:'')+e.message;again.hidden=false;}finally{btns.forEach(b=>busy(b,false));}};
   if(!token){box.append(note('Models are installed from the Stella Scope window on the computer.'));return;}
-  if(!items.length){const go=button({icon:'i-check',label:doneLabel,kind:'primary',size:'row',title:doneLabel,does:'Saves this choice.',onPress:()=>run('published',[go])});box.append(go,msg);return;}
+  if(!items.length){const go=button({icon:'i-check',label:doneLabel,kind:'primary',size:'row',title:doneLabel,does:'Saves this choice.',onPress:()=>run('published',[go])});box.append(go,msg,again);return;}
   const bytes=items.reduce((a,i)=>a+i.bytes,0),list=el('div','nx-md-files');
   for(const i of items){const r=el('div','nx-md-file');r.append(el('span','nx-md-fname',i.label),licenceBadge({licence:{class:i.cls}}),el('span','nx-md-meta',[i.text,i.bytes?mb(i.bytes):''].filter(Boolean).join(' · ')));list.append(r);}
   box.append(note(`${plural(items.length,'file')} to get${bytes?` (${mb(bytes)})`:''}. Each is checked against the checksum its author published before it is kept. The licence of each is shown here first.`),list);
@@ -73,7 +75,7 @@ function getFiles(box,{items,token,done,doneLabel='Use this',later=null,extra=[]
   const all=[author,here,fetchFolder];
   const row=el('div','nx-md-btns');row.append(author,here,...extra);
   if(later)row.append(button({icon:'i-arrow-right',label:later.label,kind:'ghost',size:'row',title:later.label,does:later.does,onPress:async b=>{busy(b,true);try{await later.run();}catch(e){msg.textContent=e.message;}finally{busy(b,false);}}}));
-  box.append(row,frow,msg);}
+  box.append(row,frow,msg,again);}
 
 // ---- the catalogue --------------------------------------------------------------------------------
 /** The machines of 3D Print Rig as rows with a thumbnail, licence, search, family and licence filters. With `onUse` each row has a
@@ -427,8 +429,10 @@ export async function mountModel(host,{id,token=null,compact=false,printer=null,
     if(token&&printer)host.append(button({icon:'i-printers',label:'Choose a model',kind:'primary',size:'row',title:'Choose a model',does:'Lists the real CAD that exists. If yours is not there, the printer stays without one.',onPress:()=>modelsSheet({token,pick:printer,onPicked:onBound})}));
     return {dispose(){}};}
   if(!st.installed){
-    host.append(note(`${st.view.label} is chosen for this printer but is not installed yet.`));
+    host.append(note(`${st.view.label} is chosen for this printer but is not on this computer yet.`));
     host.append(button({icon:'i-view',label:'Licence and install',kind:'primary',size:'row',title:'Install',does:'Shows the licence and how to get this model.',onPress:()=>modelDetail(st.view,{token,printer,onChange:()=>mountModel(host,{id,token,compact,printer,onBound})})}));
+    // the wrong machine chosen could only be installed from here; changing it took Printers, then Settings
+    if(token&&printer)host.append(button({icon:'i-printers',label:'Change model',size:'row',title:'Change model',does:'Lists the real CAD that exists, with each licence, then what is fitted to the machine.',onPress:()=>modelsSheet({token,pick:printer,onPicked:onBound})}));
     return {dispose(){}};}
   let timer=0,dead=false,matching=false,run=null,calUpdate=null;
   const readout=el('div','nx-md-read');
@@ -667,7 +671,16 @@ export async function stageTabs(card,{id,noClassic=false}){
     // the first printer keeps its own 3D view; a camera is a fine card. the first printer of a farm that has no classic model to show (a fresh install,
     // whose first printer is a Klipper printer with no model chosen) said "The 3D printer is not loaded on this device (the model is over 100 MB)" and offered a button that
     // reloaded the page to the same words: with nothing classic to show it gets the same empty stage as every other printer, with the one button that chooses a model.
-    if((st.default&&!noClassic)||hasCam){window.removeEventListener('stella-model-changed',onChange);return;}
+    // a printer with a camera and no model showed only the camera's picture, and the first printer only its plain
+    // plate; nothing said a model could be chosen. The stage stays, with the line and the one button over it (the same strip a model not
+    // yet downloaded gets). Not now hides it for this printer on this computer.
+    const later=()=>{const k='stella-no-model-ok:'+st.id;if(!can||localStorage.getItem(k))return false;const strip=el('div','nx-md-later nx-glass');
+     strip.append(note('No 3D model for this printer yet. Choose its machine and it is drawn here, moving as the printer moves.'),
+      button({icon:'i-printers',label:'Choose a model',kind:'primary',size:'row',title:'Choose a model',does:'Lists the real CAD that exists, with each licence, then what is fitted to the machine.',onPress:()=>modelsSheet({token:info.token,pick:me,onPicked:()=>{}})}),
+      button({icon:'i-close',label:'Not now',size:'row',title:'Not now',does:'Hides this line for this printer. Choose a model stays on the Assembly page and the farm tile.',onPress:()=>{localStorage.setItem(k,'1');strip.remove();}}));
+     card.append(strip);return true;};
+    if(st.default&&!noClassic){if(!later())window.removeEventListener('stella-model-changed',onChange);return;}
+    if(hasCam){if(can)later();else{const strip=el('div','nx-md-later nx-glass');strip.append(note(st.reason||'This printer has no model.'));card.append(strip);}return;}
     // an empty stage says what it is for in plain words, with the one button
     const empty=el('div','nx-md-empty');empty.append(icon('i-printers','nx-ico nx-md-ph'),el('b','','No 3D model yet'),note(can?'Pick your machine from the catalogue and it is drawn here, moving as the printer moves. If yours is not in it, this space stays empty rather than showing the wrong printer.':st.reason||'This printer has no model.'));
     if(can)empty.append(button({icon:'i-printers',label:'Choose a model',kind:'primary',size:'row',title:'Choose a model',does:'Lists the real CAD that exists, with each licence, then what is fitted to the machine.',onPress:()=>modelsSheet({token:info.token,pick:me,onPicked:()=>{}})}));
@@ -687,5 +700,8 @@ export async function stageTabs(card,{id,noClassic=false}){
   // which fills the whole screen with it. A model that cannot be drawn here gives the stage back to the camera.
   if(hasCam)card.append(cam,holder);else card.append(holder);
   await show('model');
-  if(hasCam&&!mounted?.view)await show('camera');
+  // a chosen model not yet on this computer gave the stage to the camera and dropped the line that says so, with
+  // its Licence and install: the demo Voron showed only its camera's picture of the print, and nothing said the machine could be drawn.
+  if(hasCam&&!mounted?.view){const why=st.model&&!st.installed?[...holder.childNodes]:[];await show('camera');
+   if(why.length){const strip=el('div','nx-md-later nx-glass');strip.append(...why);cam.append(strip);}}
 }

@@ -64,5 +64,7 @@ async function boot(){
  const t=toc(blocks);side.replaceChildren();
  if(which==='guide'&&t.length){const h=document.createElement('b');h.textContent='In this guide';side.append(h);for(const x of t){const a=document.createElement('a');a.href='#'+x.id;a.textContent=x.text;side.append(a);}}
  else{side.hidden=true;doc.parentElement.classList.add('hp-single');}   // no table of contents: the page is one column, not a document in the first column of two
+ // the version, the daily-look choice and "Look for a new version now", above the guide
+ if(which==='guide')import('./next-version.js').then(async m=>{(await import('./next-ui.js')).loadSprite?.();m.versionHelp(doc);}).catch(()=>{});
  if(location.hash)document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();}
 if(typeof document!=='undefined'&&document.getElementById('hp-doc'))boot();

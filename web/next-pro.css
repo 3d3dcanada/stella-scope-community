@@ -523,9 +523,11 @@ body:has(#nx-sheet:not([hidden])) .nx-stagecard .nx-md-tools{opacity:0!important
 .nx-mp[data-changed]{border-color:rgba(var(--accent-rgb),.45)}
 .nx-mp-top{display:flex;align-items:center;gap:8px}
 .nx-mp-name{flex:1;min-width:0;height:38px;padding:0 12px;font:600 15px/1 var(--sans)!important}
-.nx-mp-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.nx-mp-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;align-items:end}
 .nx-mp-f{display:flex;flex-direction:column;gap:4px;min-width:0}
-.nx-mp-f small{font:700 9.5px/1.1 var(--sans);letter-spacing:.1em;text-transform:uppercase;color:var(--sp-t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* on a phone a column is 73 px and "DENSITY G/CM³" was cut to "DENSITY G/C..."; a label may take two lines, and the
+   inputs of a row stay level because the grid lines its cells up at the bottom. */
+.nx-mp-f small{font:700 9.5px/1.1 var(--sans);letter-spacing:.1em;text-transform:uppercase;color:var(--sp-t3);overflow-wrap:anywhere}
 .nx-mp-f .nx-input{height:34px;padding:0 8px;font:500 14px/1 var(--sans);min-width:0;width:100%}
 .nx-mp-f .nx-input::placeholder{color:var(--sp-t3);font-size:12px}
 /* the first layer in one go */

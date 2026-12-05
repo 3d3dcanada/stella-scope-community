@@ -29,22 +29,22 @@ pub fn has_reference_model(database: &str) -> bool {
     let Ok(value) = manifest(database) else {
         return false;
     };
+    // only a reference whose geometry is on disk counts. the owner's library lists
+    // hartk-voron-24r2-350-reference but its folder was moved off this computer on 2026-11-16, so the farm
+    // promised Stella's tile a machine that could never load; it now shows the tile's state instead.
+    let root = library(database);
     value["assets"]
         .as_array()
         .map(|assets| {
             assets.iter().any(|a| {
                 let id = a.get("id").and_then(Value::as_str).unwrap_or("");
-                if id == "stella-printer" || id == "voron-r2-master-reference" {
-                    return true;
-                }
                 // hartk-voron-24r2-<size>-reference
-                let Some(mid) = id
+                let sized = id
                     .strip_prefix("hartk-voron-24r2-")
                     .and_then(|r| r.strip_suffix("-reference"))
-                else {
-                    return false;
-                };
-                mid.len() == 3 && mid.bytes().all(|b| b.is_ascii_digit())
+                    .is_some_and(|mid| mid.len() == 3 && mid.bytes().all(|b| b.is_ascii_digit()));
+                (id == "stella-printer" || id == "voron-r2-master-reference" || sized)
+                    && contained_file(&root, id, "geometry.json", MAX_GEOMETRY_BYTES).is_some()
             })
         })
         .unwrap_or(false)

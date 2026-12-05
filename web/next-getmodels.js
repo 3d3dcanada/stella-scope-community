@@ -181,8 +181,10 @@ export function tileModelPanel(ctx){
   const tok=ctx.token();if(!tok){toast('Models are added from the Stella Scope window on the computer.','alarm');return;}busy(b,true);try{await getModelsNow(tok,ids);}catch(e){toast(e.message,'alarm');}finally{busy(b,false);}}});
  const get=button({icon:'i-view',label:'Get the 3D model',size:'row',title:'Get the 3D model',does:'Downloads this printer\'s 3D model only, and keeps it only if the file checks out against its published checksum. Shared free under its maker\'s open licence.',onPress:async b=>{if(b.dataset.busy!==undefined)return;
   const tok=ctx.token();if(!tok){toast('Models are added from the Stella Scope window on the computer.','alarm');return;}busy(b,true);try{await getModelsNow(tok,ids);}catch(e){toast(e.message,'alarm');}finally{busy(b,false);}}});
- for(const b of [again,get])b.hidden=true;
- box.append(text,bar,again,get);
+ // a printer with no model at all said nothing on its tile; it says so, with the picker (`ctx.choose`)
+ const choose=button({icon:'i-printers',label:'Choose a model',size:'row',title:'Choose a model',does:'Lists the real CAD that exists, with each licence, then what is fitted to the machine.',onPress:()=>ctx.choose?.()});
+ for(const b of [again,get,choose])b.hidden=true;
+ box.append(text,bar,again,get,choose);
  let last='',ids=[];
  return {el:box,set(st){
   if(!st){if(!box.hidden){box.hidden=true;last='';}return;}
@@ -191,10 +193,11 @@ export function tileModelPanel(ctx){
   box.hidden=false;box.dataset.state=st.state;
   box.setAttribute('aria-live',st.state==='getting'||st.state==='waiting'?'off':'polite');   // a percentage that moves every second is not read out; a failure or a question is
   bar.hidden=!(st.state==='getting'||st.state==='waiting');again.hidden=st.state!=='failed'||!ctx.token();
-  get.hidden=st.state!=='missing'||!ctx.token();
+  get.hidden=st.state!=='missing'||!ctx.token();choose.hidden=st.state!=='none'||!ctx.token()||!ctx.choose;
   if(st.state==='getting'){const p=st.pct;text.textContent=st.checking?'3D model: checking it against its checksum':`3D model: getting it, ${pc(p)}% of ${mb(st.total)}`;bar.style.setProperty('--p',p.toFixed(3));bar.setAttribute('aria-valuenow',String(pc(p)));}
   else if(st.state==='waiting'){text.textContent='3D model: waiting for its turn';bar.style.setProperty('--p','0');bar.setAttribute('aria-valuenow','0');}
   else if(st.state==='failed')text.textContent=st.plain;
   else if(st.state==='hand')text.textContent=st.plain;
+  else if(st.state==='none')text.textContent='No 3D model for this printer yet. Everything else works without one.';
   else text.textContent=`No 3D model on this computer yet (${mb(st.bytes)} to download).`;
   box.title=text.textContent;}};}

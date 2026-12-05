@@ -39,3 +39,6 @@ __pycache__/
 /desktop/src-tauri/models/
 /desktop/src-tauri/target/
 /link/target/
+
+# the test build with its own machine lock (Cargo feature test-machine-lock).
+/target-test/

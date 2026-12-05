@@ -65,11 +65,11 @@ Open <http://127.0.0.1:7420/>. Prefer a package? Linux users can install the `.d
 
 ### Linux (Debian, Ubuntu, Mint and derivatives)
 
-Download `stella-scope_0.6.3_amd64.deb` and `SHA256SUMS` from the [latest release](https://github.com/3d3dcanada/stella-scope-community/releases/latest), then:
+Download `stella-scope_0.6.4_amd64.deb` and `SHA256SUMS` from the [latest release](https://github.com/3d3dcanada/stella-scope-community/releases/latest), then:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-sudo apt install ./stella-scope_0.6.3_amd64.deb
+sudo apt install ./stella-scope_0.6.4_amd64.deb
 ```
 
 ### Windows and Android
@@ -154,7 +154,7 @@ The same rules apply to us as to contributors (see [Using AI tools](CONTRIBUTING
 ## Documentation
 
 - [User guide](docs/USER-GUIDE.md): adding each kind of printer, the cockpit, Calibrate, Materials, print reports, Health, cameras, the queue, the phone and troubleshooting.
-- [Quick start](docs/QUICK-START-0.6.3.txt) and [release notes](docs/RELEASE-NOTES-0.6.3.txt) ([0.6](docs/RELEASE-NOTES-0.6.md)).
+- [Quick start](docs/QUICK-START-0.6.4.txt) and [release notes](docs/RELEASE-NOTES-0.6.4.txt) ([0.6](docs/RELEASE-NOTES-0.6.md)).
 - [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md), [code of conduct](CODE_OF_CONDUCT.md).
 - [Licensing](docs/LICENSING.md), [third-party notices](docs/THIRD_PARTY.md), [printer model notices](docs/PRINTER-MODELS-NOTICE.md).
 
@@ -175,7 +175,7 @@ What is next, and where we would most like help, lives in the [issue tracker](ht
 
 ## Status
 
-Version 0.6.3. It runs daily on our Voron 2.4 R2 350 (Klipper), Prusa CORE One L (PrusaLink) and FlashForge Adventurer 5M. Other printers of those families should work but have not all been tested, so tell us what you find. Known gaps:
+Version 0.6.4. It runs daily on our Voron 2.4 R2 350 (Klipper), Prusa CORE One L (PrusaLink) and FlashForge Adventurer 5M. Other printers of those families should work but have not all been tested, so tell us what you find. Known gaps:
 
 - No macOS build, and Windows has had less use than Linux.
 - Bambu Lab printers are not supported yet.

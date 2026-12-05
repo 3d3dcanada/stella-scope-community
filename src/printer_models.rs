@@ -1691,7 +1691,7 @@ pub fn licence_line(printers: &[(String, Option<Value>)]) -> Value {
         .collect::<Vec<_>>()
         .join(" and ");
     let bytes = w["open_bytes"].as_u64().unwrap_or(0);
-    let mut line = format!(
+    let line = format!(
         "Open licences: {groups}. {} MB, downloaded only when you ask, from the authors' own sites or 3D3D's download server, each file checked against its published checksum (SHA-256).",
         bytes.div_ceil(1_000_000)
     );
@@ -1808,6 +1808,30 @@ pub fn failure_words(error: &str) -> (&'static str, String) {
         );
     }
     ("other", error.chars().take(200).collect())
+}
+
+/// Install pressed in a model's dialog with the network off answered "the download address did not give this
+/// model (...: no connection (io: Network is unreachable (os error 101)))". It answers in the same words as the wall's fetch; an error
+/// `failure_words` does not know is kept whole.
+pub fn plain_error(error: String) -> String {
+    match failure_words(&error) {
+        ("other", _) => error,
+        (_, plain) => plain,
+    }
+}
+
+#[cfg(test)]
+mod plain_error_tests {
+    #[test]
+    fn an_install_with_the_network_off_says_so_in_plain_words() {
+        let raw = "the download address did not give this model (https://example.org/m.glb.gz: no connection (io: Network is unreachable (os error 101)))";
+        assert_eq!(
+            super::plain_error(raw.to_owned()),
+            "No connection to the author's site. Check the internet, then try again."
+        );
+        let other = "licence not accepted".to_owned();
+        assert_eq!(super::plain_error(other.clone()), other);
+    }
 }
 
 /// Where the fetch stands: idle, running (what, how many bytes of how many, and each file's own progress) or done (what arrived

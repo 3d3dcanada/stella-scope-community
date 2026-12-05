@@ -1,6 +1,6 @@
 [package]
 name = "stella-scope"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 rust-version = "1.91"
 description = "Read-only Klipper recorder with rewind and bounded fault investigation"
@@ -24,6 +24,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 # walked with a licence made by tools/farm-licence.rs and a key pair that was generated for the test. The 64-hex-digit public key is read from
 # STELLA_TEST_LICENCE_PUBKEY when the program is BUILT (no variable, no build). Never in a shipped build: the shipped key is the constant in src/licence.rs.
 test-licence-key = []
+# a build whose machine-wide lock is a different port (47429), so a test copy with demo printers and loopback fakes can run
+# beside the owner's live service (the 0.6.3 lock refuses a second live copy, which also stopped scripts/service-http-smoke.mjs). It prints
+# TEST BUILD when it starts. Built into its own target folder (`--target-dir target-test`); never in a shipped build, which keeps 47419.
+test-machine-lock = []
 
 [[example]]
 name = "fake-printers"

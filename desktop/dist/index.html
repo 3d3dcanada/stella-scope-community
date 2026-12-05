@@ -37,14 +37,25 @@
 </main>
 <script>
 const invoke=window.__TAURI__.core.invoke,$=id=>document.getElementById(id);
-async function go(cmd){$('go').disabled=true;$('msg').className='msg';$('msg').textContent='Starting Stella Scope…';
+// while it starts, the window says so and counts the seconds, so a slow start never looks like a stopped one.
+const say=(t,cls='msg')=>{$('msg').className=cls;$('msg').textContent=t;};
+async function go(cmd){$('go').disabled=true;const t0=Date.now();say('Starting Stella Scope…');
+ const tick=setInterval(()=>say(`Starting Stella Scope… ${Math.round((Date.now()-t0)/1000)} s. A large recording can take up to a minute to open.`),1000);
  try{location.href=await invoke(cmd);}
- catch(e){$('go').disabled=false;$('go').textContent='Try again';$('msg').className='msg err';$('msg').textContent=String(e);}}
+ catch(e){$('go').disabled=false;$('go').textContent='Try again';say(String(e),'msg err');}
+ finally{clearInterval(tick);}}
 $('go').onclick=()=>go('create_and_start');
 (async()=>{const st=await invoke('setup_state');
  // A Stella Scope already running on this computer (a service, or another window) opens as it is.
  if(st.running){location.href=st.url;return;}
- if(st.configured)go('start');})();
+ if(st.configured){go('start');return;}
+ // a Stella Scope started as a service (the desktop icon starts it just before this window) may answer a few seconds late.
+ // Look for it before offering the first start, and keep looking afterwards: the window opens it the moment it answers.
+ $('go').disabled=true;say('Looking for Stella Scope on this computer…');const t0=Date.now();
+ const look=setInterval(async()=>{const s=await invoke('setup_state').catch(()=>null);if(s?.running){clearInterval(look);location.href=s.url;return;}
+  if(Date.now()-t0>3000&&$('go').disabled&&!$('go').dataset.started){$('go').disabled=false;say('');}
+  if(Date.now()-t0>60000)clearInterval(look);},1000);
+ $('go').addEventListener('click',()=>{$('go').dataset.started='1';clearInterval(look);});})();
 </script>
 </body>
 </html>

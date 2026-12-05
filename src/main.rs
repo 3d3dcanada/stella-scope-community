@@ -53,6 +53,7 @@ mod telemetry;
 #[cfg(test)]
 mod tests;
 mod timelapse;
+mod updates;
 mod ws;
 mod ws_source;
 
@@ -241,6 +242,11 @@ fn start() -> Result<()> {
         startup_warnings,
     )?;
     let first = farm.first();
+    // the new-version check (src/updates.rs). Its choice lives beside the settings; a replay never looks.
+    let updates = updates::init(&farm.config_dir(), !readonly);
+    if !readonly {
+        updates.spawn();
+    }
     // no model ships with Stella Scope; each is fetched when the person asks (src/printer_models.rs `fetch_url`).
     println!(
         "Stella Scope {}: http://{}:{} | {} | {}",
@@ -255,6 +261,11 @@ fn start() -> Result<()> {
             "read-only recording"
         },
         first.cfg.database
+    );
+    #[cfg(feature = "test-machine-lock")]
+    println!(
+        "TEST BUILD: machine lock on port {}, not a shipped program",
+        crate::farm::MACHINE_LOCK_PORT
     );
     for p in farm.list().iter().skip(1) {
         println!(

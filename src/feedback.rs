@@ -10,9 +10,10 @@ const MESSAGE_MIN: usize = 10;
 const MESSAGE_MAX: usize = 3000;
 
 /// The intake address. Tests point it at a local server with `STELLA_FEEDBACK_URL`; a release build ignores that variable
-/// (anything that set it could send people's messages elsewhere).
+/// (anything that set it could send people's messages elsewhere). The test build reads it too (
+/// the feedback walk posts to a local fake intake, never to 3d3d.ca).
 fn url() -> String {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-machine-lock"))]
     if let Ok(u) = std::env::var("STELLA_FEEDBACK_URL") {
         return u;
     }

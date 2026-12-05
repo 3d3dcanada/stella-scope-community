@@ -90,10 +90,13 @@ export function actionsFor(p,{qon=false,qi=null,canManage=false}={}){
   pause:!!(ctrl&&caps.pause_resume&&['printing','heating'].includes(s)),
   resume:!!(ctrl&&caps.pause_resume&&s==='paused'),
   stop:!!(ctrl&&caps.cancel&&['printing','heating','paused'].includes(s)),
-  clear:!!(flowOn&&((s==='finished'&&!qi?.released)||qi?.awaiting_clear)&&s!=='printing'),
+  // not on a printer that is off; its plate check needs its camera and its answer
+  clear:!!(flowOn&&((s==='finished'&&!qi?.released)||qi?.awaiting_clear)&&s!=='printing'&&s!=='offline'),
   next:!!(flowOn&&qi?.next_job&&!qi?.awaiting_clear&&(s==='idle'||(s==='finished'&&qi?.released))),
   power:!!(p.plug?.spec&&canManage),
   camera:!!p.camera_url&&s!=='offline',
+  // a saved printer that is not answering can be looked for on the network (a press, never by itself)
+  find:!!(s==='offline'&&canManage&&!p.needs_login&&p.driver!=='demo'),
  };}
 
 // there is one tile size (what the medium tile was) and the S/M/L switch is gone. A press grows a tile in place to the room of four

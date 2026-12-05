@@ -162,6 +162,8 @@ export function createScene(canvas,onSelect,opts={}){
  async function load(){
   note('Loading genuine printer assembly…');const start=performance.now();
   try{const r=await fetch(apiUrl('/api/assets'));if(!r.ok)throw Error('Source library unavailable');const library=await r.json();sourceAssets=library.assets;asset=library.assets.find(a=>a.id==='stella-printer')||library.assets.find(a=>/^hartk-voron-24r2-\d{3}-reference$/.test(a.id))||library.assets.find(a=>a.id==='voron-r2-master-reference');if(!asset)throw Error('Full printer CAD is not imported yet. No substitute geometry is shown.');
+   // a frame the library lists but whose file is not on this computer is missing, not a load that failed; the page says so instead of offering Try again
+   if(asset.availability?.geometry==='missing')throw Error('The 3D model file of this printer is missing from this computer. No substitute geometry is shown.');
    // the same machine mountRapidBurner dresses (its two hashes): its parts download now, with the frame
    if(asset.source_sha256==='abeef1bb9bcae90a9ed579e901423d2f564143eae1e39c2ee5b96b2a74ec467c'&&sourceAssets.find(a=>a.id==='stella-rapid-bltouch-cleaned')?.source_sha256==='0172e800f8606e99cf5fc1555457de8931f339ae3f6547c1630fa3b1b49a0329')for(const id of TOOLHEAD_PARTS){const a=sourceAssets.find(x=>x.id===id);if(a)partData(a).catch(()=>{});}
    const data=await assetJson(asset,'Printer geometry unavailable');sourceData=data;

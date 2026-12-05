@@ -2,6 +2,7 @@
 // goes to 3D3D only when they press Send (feedback.rs): the words, the app's version and system, and, if the box stays ticked, how many
 // printers of which kind. The page says exactly that before anything is sent, and shows the reference 3d3d.ca gives back.
 import {el,button,busy,openSheet,section} from './next-ui.js';
+import {outLink,ISSUES,NEW_ISSUE} from './next-version.js';
 
 const MIN=10,MAX=3000;
 const token=()=>fetch('/api/printers',{cache:'no-store'}).then(r=>r.json()).then(d=>{if(!(d.token&&d.writable))throw Error('Feedback is sent from the Stella Scope window on the computer.');return d.token;});
@@ -26,6 +27,8 @@ export function sheetFeedback(){openSheet({title:'Feedback',icon:'i-chat',eyebro
   finally{busy(send,false);ready();}}});
  msg.addEventListener('input',ready);
  const who=el('div','nx-grid2');who.append(name,email);
- body.append(section('Your message',msg,count),section('Who you are (optional)',who),setupBox,sends,send,said);
+ // the public repository, for anyone who would rather write where others can read it; opens in the browser
+ const gh=el('div','nx-fb-links');gh.append(outLink('Report a problem on GitHub',NEW_ISSUE),outLink('See what is planned',ISSUES));
+ body.append(section('Your message',msg,count),section('Who you are (optional)',who),setupBox,sends,send,said,section('Or on GitHub',gh));
  ready();setTimeout(()=>msg.focus(),60);
 }});}

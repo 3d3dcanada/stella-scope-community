@@ -27,6 +27,85 @@ use std::{
 // 503 and the client polls /api/tick.
 const MAX_SSE_STREAMS_PER_PRINTER: usize = 2;
 const MAX_SSE_STREAMS: usize = 6;
+
+// The owner: 2026-12-02: the window opened onto "a black bar up top and nothing loaded". Every page file
+// shared one pool of 32 reader slots with everything else, and a slot was taken the moment a socket connected, before it had
+// said what it wanted. With the pool full, the page's own files were refused with a 503 and the page never started, and the
+// refusal was written nowhere. Now: a socket that has sent nothing is let go after FIRST_BYTE_WAIT; the page's files (a GET
+// outside /api/, served from memory) never wait for a slot; the slots (max_http_connections) are for data and commands; and
+// OPEN_PER_SLOT times that many sockets may be open at once before a new one is turned away. Every refusal is written to the
+// service's output, at most once a minute, with what was holding the connections.
+const FIRST_BYTE_WAIT: Duration = Duration::from_secs(2);
+const OPEN_PER_SLOT: usize = 4;
+const SILENT: &str = "the connection sent nothing";
+
+/// What holds the service's connections right now.
+struct Slots {
+    started: Instant,
+    /// Every connection with a worker, from accept to close.
+    open: AtomicUsize,
+    /// Requests for data or commands being answered (capped at max_http_connections).
+    serving: AtomicUsize,
+    /// Of those, the ones that stay open: the live tick stream and camera streams.
+    streams: AtomicUsize,
+    /// Refused since the last line was written, and when that was (seconds since start).
+    refused: AtomicUsize,
+    said_at: std::sync::atomic::AtomicU64,
+}
+impl Slots {
+    fn new() -> Self {
+        Slots {
+            started: Instant::now(),
+            open: AtomicUsize::new(0),
+            serving: AtomicUsize::new(0),
+            streams: AtomicUsize::new(0),
+            refused: AtomicUsize::new(0),
+            said_at: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+    fn take(counter: &AtomicUsize, cap: usize) -> bool {
+        counter
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < cap).then_some(n + 1)
+            })
+            .is_ok()
+    }
+    /// One line per minute at most, so a flood of refusals cannot fill the journal.
+    fn refused(&self, what: &str) {
+        let n = self.refused.fetch_add(1, Ordering::Relaxed) + 1;
+        let now = self.started.elapsed().as_secs() + 60;
+        let last = self.said_at.load(Ordering::Relaxed);
+        if now >= last + 60
+            && self
+                .said_at
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            self.refused.store(0, Ordering::Relaxed);
+            eprintln!("{}", self.line(what, n));
+        }
+    }
+    fn line(&self, what: &str, refused: usize) -> String {
+        format!(
+            "refused {refused} connection(s) in the last minute ({what}): {} open, {} answering data or commands, {} of them live streams",
+            self.open.load(Ordering::Relaxed),
+            self.serving.load(Ordering::Relaxed),
+            self.streams.load(Ordering::Relaxed),
+        )
+    }
+}
+/// A request that holds a counter until it ends.
+struct Held<'a>(&'a AtomicUsize);
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+/// The page's own files: a GET outside /api/ is answered from memory (src/api.rs `asset`, src/help.rs), quickly, and is
+/// never what fills the service, so it never waits for a slot.
+fn page_file(method: &str, path: &str) -> bool {
+    method == "GET" && !path.starts_with("/api/")
+}
 fn sse_registry() -> &'static std::sync::Mutex<Vec<(String, SseSender<String>)>> {
     static R: std::sync::OnceLock<std::sync::Mutex<Vec<(String, SseSender<String>)>>> =
         std::sync::OnceLock::new();
@@ -195,16 +274,30 @@ fn read_request_gated(
     let mut bytes = Vec::new();
     let mut buf = [0_u8; 1024];
     loop {
-        let remaining = timeout
+        let mut remaining = timeout
             .checked_sub(begin.elapsed())
             .ok_or("request timed out; reconnect and send the complete request promptly")?;
+        // a socket that has said nothing gets a short wait. Browsers open spare sockets they may never
+        // use, and each one held a reader slot for the whole request timeout and then three seconds more.
+        if bytes.is_empty() {
+            remaining = remaining.min(FIRST_BYTE_WAIT);
+        }
         stream
             .set_read_timeout(Some(remaining))
             .map_err(|e| e.to_string())?;
-        let n = stream
-            .read(&mut buf)
-            .map_err(|e| format!("request could not be read: {e}; reconnect to the service"))?;
+        let n = match stream.read(&mut buf) {
+            Ok(n) => n,
+            Err(_) if bytes.is_empty() => return Err(SILENT.into()),
+            Err(e) => {
+                return Err(format!(
+                    "request could not be read: {e}; reconnect to the service"
+                ))
+            }
+        };
         if n == 0 {
+            if bytes.is_empty() {
+                return Err(SILENT.into());
+            }
             return Err("connection closed before the headers were complete".into());
         }
         bytes.extend_from_slice(&buf[..n]);
@@ -687,6 +780,113 @@ fn farm_route(request: &HttpRequest, farm: &Arc<Farm>, path: &str, lan: bool) ->
             .as_array()
             .and_then(|a| a.iter().find(|p| p["id"] == id).cloned())
     };
+    // One search of the network at a time, from Add a printer or from Look for it on the network.
+    static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let added = || -> Vec<(String, String, String)> {
+        farm.visible()
+            .iter()
+            .map(|p| {
+                let driver = if p.entry.driver.is_empty() {
+                    "moonraker".to_owned()
+                } else {
+                    p.entry.driver.clone()
+                };
+                (p.entry.address.clone(), p.id.clone(), driver)
+            })
+            .collect()
+    };
+    // a saved printer that does not answer may have been given a new address by the router. "Look for it on the
+    // network" (`find`) searches the network its saved address is on, only when pressed (like every search here: the owner's network has a
+    // printer bridge that must not be asked by itself), and offers what answers as the same brand and is not already in the farm.
+    // `move` saves the new address only when the person presses "Use this address", and only if it answers as that brand again now.
+    if let Some((id, what)) = path
+        .strip_prefix("/api/printers/")
+        .and_then(|s| s.split_once('/'))
+    {
+        let Some(p) = farm.get(id) else {
+            return fail(404, &format!("no printer called {id}"));
+        };
+        let driver = if p.entry.driver.is_empty() {
+            "moonraker".to_owned()
+        } else {
+            p.entry.driver.clone()
+        };
+        if driver == "demo" {
+            return fail(400, "a demo printer has no address to look for");
+        }
+        let same = |hits: Vec<serde_json::Value>| -> Vec<serde_json::Value> {
+            hits.into_iter()
+                .filter(|h| h["driver"] == driver.as_str() && h["added"] != true)
+                .collect()
+        };
+        return match (request.method.as_str(), what) {
+            ("POST", "find") => {
+                let Some(subnet) = crate::discover::subnet_of(&p.entry.address)
+                    .or_else(crate::discover::local_subnet)
+                else {
+                    return fail(400, "this computer's network was not found");
+                };
+                let hosts = match crate::discover::hosts_of(&subnet) {
+                    Ok(h) => h,
+                    Err(e) => return fail(400, &e),
+                };
+                if SCANNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    return fail(429, "a search is already running; wait for it to finish");
+                }
+                let started = std::time::Instant::now();
+                let (found, _) = crate::discover::scan_all(
+                    &hosts,
+                    &crate::discover::Ports::default(),
+                    &added(),
+                    300,
+                );
+                SCANNING.store(false, std::sync::atomic::Ordering::Release);
+                Some(Response::json(
+                    200,
+                    json!({"printer":id,"subnet":subnet,"scanned":hosts.len(),"seconds":started.elapsed().as_secs_f64(),"found":same(found)}),
+                ))
+            }
+            ("POST", "move") => {
+                let v: serde_json::Value =
+                    serde_json::from_slice(&request.body).unwrap_or(serde_json::Value::Null);
+                let Some(address) = v["address"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                else {
+                    return fail(400, "say which address to use");
+                };
+                // the same read-only test Add a printer runs, with this printer's saved login
+                let now =
+                    crate::discover::test(&farm.base, &driver, address, &p.cfg.secret.0, None);
+                if now["ok"] != true {
+                    return fail(
+                        409,
+                        &format!(
+                            "{address} does not answer as this printer now ({}); look for it again",
+                            now["error"].as_str().unwrap_or("no answer")
+                        ),
+                    );
+                }
+                if added().iter().any(|(a, other, _)| {
+                    other != id && a.trim_end_matches('/') == address.trim_end_matches('/')
+                }) {
+                    return fail(
+                        409,
+                        &format!("{address} is already another printer in this farm"),
+                    );
+                }
+                match farm.move_to(id, address) {
+                    Ok(_) => Some(Response::json(200, json!({"printer":row(id)}))),
+                    Err(e) => fail(400, &e),
+                }
+            }
+            _ => fail(
+                405,
+                "use POST /api/printers/<id>/find or /api/printers/<id>/move",
+            ),
+        };
+    }
     match (request.method.as_str(), target_id) {
         // Read-only network scan: which printers answer, so adding one is a pick, not typing an address.
         ("POST", Some("discover")) => {
@@ -707,29 +907,16 @@ fn farm_route(request: &HttpRequest, farm: &Arc<Farm>, path: &str, lan: bool) ->
                 Ok(h) => h,
                 Err(e) => return fail(400, &e),
             };
-            static SCANNING: std::sync::atomic::AtomicBool =
-                std::sync::atomic::AtomicBool::new(false);
             if SCANNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 return fail(429, "a search is already running; wait for it to finish");
             }
-            let added: Vec<(String, String, String)> = farm
-                .visible()
-                .iter()
-                .map(|p| {
-                    (
-                        p.entry.address.clone(),
-                        p.id.clone(),
-                        if p.entry.driver.is_empty() {
-                            "moonraker".to_owned()
-                        } else {
-                            p.entry.driver.clone()
-                        },
-                    )
-                })
-                .collect();
             let started = std::time::Instant::now();
-            let (found, cameras) =
-                crate::discover::scan_all(&hosts, &crate::discover::Ports::default(), &added, 300);
+            let (found, cameras) = crate::discover::scan_all(
+                &hosts,
+                &crate::discover::Ports::default(),
+                &added(),
+                300,
+            );
             SCANNING.store(false, std::sync::atomic::Ordering::Release);
             Some(Response::json(
                 200,
@@ -1625,7 +1812,7 @@ fn models_route(
             };
             let text = v["source"].as_str().map(str::to_owned).or_else(|| farm.model_source()).unwrap_or_default();
             crate::printer_models::Source::parse(&text).and_then(|src| {
-                let r = lib.install_from(id, &src, v["accept_licence"].as_bool().unwrap_or(false))?;
+                let r = lib.install_from(id, &src, v["accept_licence"].as_bool().unwrap_or(false)).map_err(crate::printer_models::plain_error)?;
                 farm.set_model_source(&text);
                 Ok(r)
             })
@@ -1678,7 +1865,7 @@ fn models_route(
             // No source named and none saved: take each file from the address its author publishes it at.
             let text = v["source"].as_str().map(str::to_owned).or_else(|| farm.model_source()).unwrap_or_else(|| "published".into());
             crate::printer_models::Source::parse(&text).and_then(|src| {
-                let r = lib.install_option(id, &src, v["accept_licence"].as_bool().unwrap_or(false))?;
+                let r = lib.install_option(id, &src, v["accept_licence"].as_bool().unwrap_or(false)).map_err(crate::printer_models::plain_error)?;
                 farm.set_model_source(&text);
                 Ok(r)
             })
@@ -2013,6 +2200,183 @@ fn feedback_route(
     }
 }
 
+/// The desktop window's own page, as for feedback: not the phone listener, the loopback Origin, the control token and a JSON body.
+fn window_only(
+    request: &HttpRequest,
+    farm: &Arc<Farm>,
+    lan: bool,
+) -> std::result::Result<serde_json::Value, Response> {
+    let fail = |code: u16, e: &str| Response::json(code, json!({"error":e}));
+    if lan {
+        return Err(fail(
+            403,
+            "this is done from the Stella Scope window on the computer",
+        ));
+    }
+    if request.headers.get("origin") != Some(&format!("http://{}", farm.base.host())) {
+        return Err(fail(
+            403,
+            "Origin does not match the configured loopback listener",
+        ));
+    }
+    let valid = match (
+        farm.token.as_ref(),
+        request.headers.get("x-stella-control-token"),
+    ) {
+        (Some(e), Some(g)) => {
+            e.len() == g.len() && e.bytes().zip(g.bytes()).fold(0_u8, |d, (a, b)| d | (a ^ b)) == 0
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(fail(401, "missing or invalid Stella control token"));
+    }
+    if request
+        .headers
+        .get("content-type")
+        .is_none_or(|v| v != "application/json")
+    {
+        return Err(fail(415, "Content-Type must be exactly application/json"));
+    }
+    serde_json::from_slice(&request.body).map_err(|e| fail(400, &format!("invalid JSON: {e}")))
+}
+
+/// `/api/app-version` (src/updates.rs). GET: this version, the choice, a newer version if one was found, and this
+/// version's notes until they were seen. POST from the window: `{"check":bool}` keeps the choice, `{"seen":true}` marks the notes read,
+/// `{"now":true}` looks once now (Help's "Look for a new version now", a press).
+fn version_route(
+    request: &HttpRequest,
+    farm: &Arc<Farm>,
+    path: &str,
+    lan: bool,
+) -> Option<Response> {
+    if path != "/api/app-version" {
+        return None;
+    }
+    let Some(up) = crate::updates::get() else {
+        return Some(Response::json(
+            503,
+            json!({"error":"the version check is not running"}),
+        ));
+    };
+    match request.method.as_str() {
+        "GET" => Some(Response::json(200, up.view())),
+        "POST" => {
+            let v = match window_only(request, farm, lan) {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            up.set(v["check"].as_bool(), v["seen"].as_bool() == Some(true));
+            let mut out = up.view();
+            if v["now"].as_bool() == Some(true) {
+                out["said"] = json!(match up.look(crate::model::now()) {
+                    Ok(Some(r)) => format!("Stella Scope {} is out.", r.version),
+                    Ok(None) =>
+                        format!("You have the newest version, {}.", crate::updates::VERSION),
+                    Err(_) => "GitHub could not be reached. Check the internet, then try again."
+                        .to_owned(),
+                });
+                out["newer"] = up.view()["newer"].clone();
+            }
+            Some(Response::json(200, out))
+        }
+        _ => Some(Response::json(
+            405,
+            json!({"error":"use GET or POST /api/app-version"}),
+        )),
+    }
+}
+
+/// The addresses the window may open in the person's browser: the public repository's pages and 3d3d.ca.
+fn openable(url: &str) -> bool {
+    (url.starts_with("https://github.com/3d3dcanada/stella-scope-community")
+        || url.starts_with("https://3d3d.ca/"))
+        && url.len() < 300
+        && url.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// `POST /api/open {"url":...}`: the desktop window cannot open a link itself, so the service asks the computer's own browser to
+/// (Feedback's two links, the release page). Only the addresses `openable` allows. A test build never opens
+/// anything: it writes the address to `STELLA_OPEN_LOG` (or the log) so a walk cannot open a browser on the owner's desktop.
+fn open_route(request: &HttpRequest, farm: &Arc<Farm>, path: &str, lan: bool) -> Option<Response> {
+    if path != "/api/open" {
+        return None;
+    }
+    if request.method != "POST" {
+        return Some(Response::json(405, json!({"error":"use POST /api/open"})));
+    }
+    let v = match window_only(request, farm, lan) {
+        Ok(v) => v,
+        Err(r) => return Some(r),
+    };
+    let url = v["url"].as_str().unwrap_or("");
+    if !openable(url) {
+        return Some(Response::json(
+            400,
+            json!({"error":"that address is not one Stella Scope opens"}),
+        ));
+    }
+    #[cfg(feature = "test-machine-lock")]
+    {
+        let line = format!("{} {url}\n", crate::model::now());
+        match std::env::var("STELLA_OPEN_LOG") {
+            Ok(f) => {
+                use std::io::Write;
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(f)
+                    .and_then(|mut h| h.write_all(line.as_bytes()));
+            }
+            Err(_) => eprintln!("TEST BUILD: would open {url}"),
+        }
+        Some(Response::json(200, json!({"opened":url})))
+    }
+    #[cfg(not(feature = "test-machine-lock"))]
+    {
+        let mut cmd = if cfg!(windows) {
+            let mut c = std::process::Command::new("explorer");
+            c.arg(url);
+            c
+        } else if cfg!(target_os = "macos") {
+            let mut c = std::process::Command::new("open");
+            c.arg(url);
+            c
+        } else {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(url);
+            c
+        };
+        match cmd.spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+                Some(Response::json(200, json!({"opened":url})))
+            }
+            Err(e) => Some(Response::json(
+                502,
+                json!({"error":format!("the browser could not be opened ({e}); the address is {url}")}),
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod open_tests {
+    #[test]
+    fn only_the_public_repository_and_3d3d_ca_are_opened() {
+        assert!(super::openable(
+            "https://github.com/3d3dcanada/stella-scope-community/issues/new"
+        ));
+        assert!(super::openable("https://3d3d.ca/software/stella"));
+        assert!(!super::openable("https://github.com/someone/else"));
+        assert!(!super::openable("file:///etc/passwd"));
+        assert!(!super::openable("https://3d3d.ca/a b"));
+        assert!(!super::openable(
+            "https://github.com/3d3dcanada/stella-scope-community\n--x"
+        ));
+    }
+}
+
 /// One printer's plate: the picture of the empty plate, the check, "plate cleared" and starting the next
 /// file (`/api/p/<id>/plate...` and `/api/p/<id>/queue/start`). Writes carry the printer's own control
 /// token, so a paired phone can do them; the same safety as every other control.
@@ -2152,7 +2516,7 @@ fn plate_route(
     }
 }
 
-fn connection(mut stream: TcpStream, farm: &Arc<Farm>, lan: bool) {
+fn connection(mut stream: TcpStream, farm: &Arc<Farm>, lan: bool, slots: &Slots) {
     let cfg: &Config = &farm.base;
     if stream
         .set_write_timeout(Some(Duration::from_millis(cfg.http_timeout_ms)))
@@ -2174,7 +2538,12 @@ fn connection(mut stream: TcpStream, farm: &Arc<Farm>, lan: bool) {
     });
     // 2026-10-18: a request refused before its body was read.
     let mut refused = false;
+    // Held to the end of this connection when the request is for data or commands.
+    let mut _slot: Option<Held> = None;
+    let mut _stream_slot: Option<Held> = None;
     let response = match read_request_gated(&mut stream, cfg, gate.as_ref()) {
+        // Nothing was asked: nothing to answer, nothing unread to drain.
+        Err(e) if e == SILENT => return,
         Err(e) => {
             refused = true;
             Response::json(
@@ -2209,6 +2578,25 @@ fn connection(mut stream: TcpStream, farm: &Arc<Farm>, lan: bool) {
                 .unwrap_or(&request.target)
                 .to_owned();
             let path = full_path.as_str();
+            if !page_file(&request.method, path) {
+                if !Slots::take(&slots.serving, cfg.max_http_connections) {
+                    slots.refused("data request, every slot busy");
+                    let _ = send(
+                        &mut stream,
+                        Response::json(
+                            503,
+                            json!({"error":"Stella Scope is busy answering other requests; it will try again by itself"}),
+                        ),
+                        "GET",
+                    );
+                    return;
+                }
+                _slot = Some(Held(&slots.serving));
+                if path.ends_with("/tick/stream") || path.ends_with("/camera/stream") {
+                    slots.streams.fetch_add(1, Ordering::Relaxed);
+                    _stream_slot = Some(Held(&slots.streams));
+                }
+            }
             // a hostile web page in the owner's browser can make blind GETs here (an <img> pointed at
             // a big print file, again and again). Browsers say where a request comes from; any data request from another site is refused.
             if path.starts_with("/api/")
@@ -2278,6 +2666,18 @@ fn connection(mut stream: TcpStream, farm: &Arc<Farm>, lan: bool) {
                 return;
             }
             if let Some(r) = feedback_route(&request, farm, path, lan) {
+                if let Err(e) = send(&mut stream, r, "POST") {
+                    eprintln!("HTTP response was interrupted: {e}");
+                }
+                return;
+            }
+            if let Some(r) = version_route(&request, farm, path, lan) {
+                if let Err(e) = send(&mut stream, r, "GET, POST") {
+                    eprintln!("HTTP response was interrupted: {e}");
+                }
+                return;
+            }
+            if let Some(r) = open_route(&request, farm, path, lan) {
                 if let Err(e) = send(&mut stream, r, "POST") {
                     eprintln!("HTTP response was interrupted: {e}");
                 }
@@ -2451,32 +2851,39 @@ fn close_politely(stream: &mut TcpStream) {
     }
 }
 
-struct Permit(Arc<AtomicUsize>);
+struct Permit(Arc<Slots>);
 impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+/// The phone listener's own count (it is capped apart, below the desktop's).
+struct PhonePermit(Arc<AtomicUsize>);
+impl Drop for PhonePermit {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
 pub fn serve(listener: TcpListener, lan: Option<TcpListener>, farm: Arc<Farm>) -> Result<()> {
-    let active = Arc::new(AtomicUsize::new(0));
+    let slots = Arc::new(Slots::new());
     let phone_active = Arc::new(AtomicUsize::new(0));
     if let Some(lan) = lan {
-        let (farm, active) = (farm.clone(), active.clone());
+        let (farm, slots) = (farm.clone(), slots.clone());
         let phone_active = phone_active.clone();
         thread::Builder::new()
             .name("stella-lan".into())
-            .spawn(move || accept(lan, farm, active, phone_active, true))
+            .spawn(move || accept(lan, farm, slots, phone_active, true))
             .map_err(|e| format!("cannot start the phone listener: {e}"))?;
     }
-    accept(listener, farm, active, phone_active, false);
+    accept(listener, farm, slots, phone_active, false);
     Ok(())
 }
 
 fn accept(
     listener: TcpListener,
     farm: Arc<Farm>,
-    active: Arc<AtomicUsize>,
+    slots: Arc<Slots>,
     phone_active: Arc<AtomicUsize>,
     lan: bool,
 ) {
@@ -2498,6 +2905,7 @@ fn accept(
                 })
                 .is_err()
             {
+                slots.refused("phone, every phone slot busy");
                 // Take the request off the socket first (50 ms at most): closing with it unread
                 // resets the connection and the client never sees the 503.
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
@@ -2512,40 +2920,35 @@ fn accept(
                 );
                 continue;
             }
-            Some(Permit(phone_active.clone()))
+            Some(PhonePermit(phone_active.clone()))
         } else {
             None
         };
-        if active
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                if n < cfg.max_http_connections {
-                    Some(n + 1)
-                } else {
-                    None
-                }
-            })
-            .is_err()
-        {
+        // Sockets, not requests: one that has not spoken yet cannot be told apart from a page file, so the ceiling is
+        // high and a silent one is let go after FIRST_BYTE_WAIT.
+        if !Slots::take(&slots.open, cfg.max_http_connections * OPEN_PER_SLOT) {
+            slots.refused("too many open connections");
             let _ = stream.set_write_timeout(Some(Duration::from_millis(cfg.http_timeout_ms)));
             let _ = send(
                 &mut stream,
                 Response::json(
                     503,
-                    json!({"error":"all reader slots are busy; close extra tabs and retry shortly"}),
+                    json!({"error":"Stella Scope has too many connections open; it will try again by itself"}),
                 ),
                 "GET",
             );
             continue;
         }
-        let permit = Permit(active.clone());
+        let permit = Permit(slots.clone());
         let farm = farm.clone();
+        let slots = slots.clone();
         if let Err(e) = thread::Builder::new()
             .name("stella-http".into())
             .stack_size(512 * 1024)
             .spawn(move || {
                 let _permit = permit;
                 let _phone_permit = phone_permit;
-                connection(stream, &farm, lan);
+                connection(stream, &farm, lan, &slots);
             })
         {
             eprintln!(
@@ -2589,6 +2992,54 @@ mod tests {
         let result = read_request(&mut stream, &Config::default());
         worker.join().unwrap();
         result
+    }
+
+    /// a socket that says nothing is let go after FIRST_BYTE_WAIT, not after the whole request timeout
+    /// and three seconds of polite closing, and it is told apart from a request that was only slow.
+    #[test]
+    fn a_silent_socket_is_let_go_quickly_and_page_files_need_no_slot() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let hold = thread::spawn(move || {
+            let s = TcpStream::connect(address).unwrap();
+            thread::sleep(Duration::from_secs(4));
+            drop(s);
+        });
+        let (mut stream, _) = listener.accept().unwrap();
+        let cfg = Config {
+            http_timeout_ms: 10_000,
+            ..Config::default()
+        };
+        let began = Instant::now();
+        assert_eq!(read_request(&mut stream, &cfg).unwrap_err(), SILENT);
+        let took = began.elapsed();
+        assert!(
+            took >= FIRST_BYTE_WAIT && took < FIRST_BYTE_WAIT + Duration::from_millis(900),
+            "{took:?}"
+        );
+        hold.join().unwrap();
+        // A request that started and then stalled is not silent: it gets its answer (a 400) as before.
+        assert_ne!(
+            parse("GET /api/live HTTP/1.1\r\nHost: a\r\n").unwrap_err(),
+            SILENT
+        );
+        for (method, path, page) in [
+            ("GET", "/", true),
+            ("GET", "/p/stella", true),
+            ("GET", "/next.js", true),
+            ("GET", "/vendor/three.module.js", true),
+            ("GET", "/api/tick", false),
+            ("GET", "/api/p/stella/tick/stream", false),
+            ("POST", "/", false),
+        ] {
+            assert_eq!(page_file(method, path), page, "{method} {path}");
+        }
+        let slots = Slots::new();
+        assert!(Slots::take(&slots.serving, 1));
+        assert!(!Slots::take(&slots.serving, 1));
+        let line = slots.line("data request, every slot busy", 3);
+        assert!(line.starts_with("refused 3 connection(s)"), "{line}");
+        assert!(line.contains("1 answering data or commands"), "{line}");
     }
 
     #[test]

@@ -150,7 +150,13 @@ impl PrintTracker {
                 duration_s: pick(duration_s, open.duration_s),
                 filament_used: pick(filament_used, open.filament_used),
                 result: result.to_owned(),
-                progress: pick(progress, open.progress),
+                // Klipper empties virtual_sdcard when a print is cancelled, so the closing sample reads
+                // progress 0.0; Stella's cancelled print of 2026-12-02 (242 mm, 19 % read a minute before) was kept at 0.0.
+                // Progress never goes back within one print: the larger reading is the truth.
+                progress: match (pick(progress, open.progress), open.progress) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                },
                 evidence,
             }
         };
@@ -1499,6 +1505,44 @@ mod tests {
         assert_eq!(rows[0].filename, "cube.gcode");
         assert_eq!(rows[0].start_ts, 20.0);
         assert_eq!(rows[0].duration_s, Some(720.0));
+    }
+
+    /// the readings of Stella's cancelled print of 2026-12-02, from her recording. Klipper empties
+    /// virtual_sdcard on cancel, so the closing sample reads 0.0; the print got to 19 % and keeps it.
+    #[test]
+    fn a_cancelled_print_keeps_how_far_it_got() {
+        let mut db = Store::open(":memory:", false).unwrap();
+        let mut p = Parser::default();
+        let at = |s: &str, pd: f64, f: f64, pr: f64| json!({"print_stats":{"state":s,"filename":"job 1.gcode","print_duration":pd,"filament_used":f},"virtual_sdcard":{"progress":pr}});
+        db.write(Some((0.0, &at("standby", 0.0, 0.0, 0.0))), &[], &mut p)
+            .unwrap();
+        db.write(
+            Some((160.0, &at("printing", 10.0, 0.0, 0.0379))),
+            &[],
+            &mut p,
+        )
+        .unwrap();
+        db.write(
+            Some((1394.0, &at("printing", 91.0, 152.0, 0.1892))),
+            &[],
+            &mut p,
+        )
+        .unwrap();
+        let w = db
+            .write(
+                Some((1455.0, &at("cancelled", 151.0, 242.0, 0.0))),
+                &[],
+                &mut p,
+            )
+            .unwrap();
+        let s = w.outcome.expect("the cancel closes the print");
+        assert_eq!(s.result, "cancelled");
+        assert_eq!(s.filament_used, Some(242.0));
+        assert_eq!(
+            s.progress,
+            Some(0.1892),
+            "not the 0.0 Klipper reports after a cancel"
+        );
     }
 
     /// a service restart mid-print continues the same session instead of opening a second.

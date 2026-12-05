@@ -290,6 +290,23 @@ fn probe_rtsp(host: &str, port: u16, ms: u64) -> Option<Value> {
     None
 }
 
+/// the network a saved printer's address is on (`http://192.168.1.44:7125` -> `192.168.1`): a home router
+/// that hands the printer a new address hands it one there. None for a name or a public address.
+pub fn subnet_of(address: &str) -> Option<String> {
+    let ip: Ipv4Addr = host_of(address).parse().ok()?;
+    let o = ip.octets();
+    private(ip).then(|| format!("{}.{}.{}", o[0], o[1], o[2]))
+}
+
+/// The host of an address, without scheme, port or path.
+pub fn host_of(address: &str) -> String {
+    authority(address)
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
 /// `host[:port]` of an address with the scheme and path taken off.
 fn authority(address: &str) -> String {
     address
@@ -563,6 +580,16 @@ pub fn plain_error(kind: &str, url: &str, e: &str) -> String {
     {
         return format!("Nothing answered at {host}: cannot reach the printer. Check that it is on and on the same network as this computer, and that the address is the one on the printer's own screen.");
     }
+    // a wrong address for a Klipper printer said "Cannot reach Moonraker ... http status: 404 ... set
+    // STELLA_MOONRAKER_API_KEY": the collector's words, with a setting nobody types into this page.
+    if kind == "moonraker" {
+        if lower.contains("status: 401") || lower.contains("status: 403") {
+            return format!("{host} asks for a login. If it is a Klipper printer, type the key from its Moonraker settings in API key, or allow this computer there as a trusted client. If it is a Prusa or a FlashForge, pick that brand instead.");
+        }
+        if lower.contains("http status") || lower.contains("json") {
+            return format!("{host} answers, but not like a Klipper printer. Check that you picked the right brand (Klipper, Prusa or FlashForge) and the port: Klipper answers on 7125, or on 80 behind Mainsail or Fluidd.");
+        }
+    }
     if kind == "prusalink" && lower.contains("firmware may be too old") {
         return format!("{host} answers, but not like a Prusa with PrusaLink. Check that you picked the right brand (Klipper, Prusa or FlashForge). If it is a Prusa, its firmware may be too old for PrusaLink's newer interface: update it first.");
     }
@@ -572,7 +599,63 @@ pub fn plain_error(kind: &str, url: &str, e: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Look for it on the network" searches the network the printer was saved on.
+    #[test]
+    fn a_saved_address_names_its_own_network() {
+        assert_eq!(
+            subnet_of("http://192.168.1.44:7125").as_deref(),
+            Some("192.168.1")
+        );
+        assert_eq!(subnet_of("http://10.0.4.7").as_deref(), Some("10.0.4"));
+        assert_eq!(subnet_of("127.0.0.3:7125/").as_deref(), Some("127.0.0"));
+        assert_eq!(
+            subnet_of("http://8.8.8.8:7125"),
+            None,
+            "never a public network"
+        );
+        assert_eq!(subnet_of("http://voron.local:7125"), None);
+        assert_eq!(subnet_of(""), None);
+        assert_eq!(host_of("http://192.168.1.44:7125/x"), "192.168.1.44");
+    }
     use crate::fakes::{FakeFlashForge, FakeMoonraker, FakePrusaLink};
+
+    /// every way Add a printer fails says what to check, in plain words, with no setting names.
+    #[test]
+    fn a_failed_klipper_test_says_what_to_check() {
+        // A Prusa answers a Klipper test with 401: the sentence must point at the brand as well as the key.
+        let p = FakePrusaLink::start(0, "maker", "secret");
+        let r = test(
+            &Config::default(),
+            "moonraker",
+            &p.url(),
+            &Default::default(),
+            None,
+        );
+        let e = r["error"].as_str().unwrap();
+        assert!(
+            e.contains("asks for a login") && e.contains("pick that brand"),
+            "{e}"
+        );
+        assert!(!e.contains("STELLA_") && !e.contains("Moonraker at"), "{e}");
+        let wrong = plain_error("moonraker", "http://127.0.0.1:7421", "cannot reach Moonraker at http://127.0.0.1:7421: http status: 404; is the printer on, and is this host allowed by Moonraker? For 401/403, set STELLA_MOONRAKER_API_KEY");
+        assert!(
+            wrong.contains("answers, but not like a Klipper printer")
+                && wrong.contains("right brand")
+                && !wrong.contains("STELLA_"),
+            "{wrong}"
+        );
+        let locked = plain_error("moonraker", "http://192.168.1.50", "cannot reach Moonraker at http://192.168.1.50: http status: 401; is the printer on, and is this host allowed by Moonraker? For 401/403, set STELLA_MOONRAKER_API_KEY");
+        assert!(
+            locked.starts_with("192.168.1.50 asks for a login") && !locked.contains("STELLA_"),
+            "{locked}"
+        );
+        let off = plain_error("moonraker", "http://127.0.0.1:7999", "cannot reach Moonraker at http://127.0.0.1:7999: io: Connection refused (os error 111)");
+        assert!(
+            off.starts_with("Nothing answered at 127.0.0.1:7999"),
+            "{off}"
+        );
+    }
 
     #[test]
     fn only_a_private_subnet_is_scanned_and_it_is_254_hosts() {

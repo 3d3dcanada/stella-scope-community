@@ -13,8 +13,9 @@ import {$,el,icon,loadSprite,initTips,tip,setWhy,button,busy,openPopover,addFrom
 import {initStage,camZoom,isGrown,drop as dropStage} from './next-stage.js';
 import {control as nxc,CONTROLS as NXC,key as nxkey,click as nxclick} from './next-control.js';
 import {GcodeFollower} from './gcode-follow.js';
-import {sheetPrinters,sheetAddPrinter} from './next-farm.js';
+import {sheetPrinters,sheetAddPrinter,findAgain} from './next-farm.js';
 import {startTour,maybeTour} from './next-tour.js';
+import {versionWelcome,versionLine} from './next-version.js';
 import {initSwitcher} from './next-switch.js';
 import {sheetQueue} from './next-queue.js';
 import {initPages,paintPages,openPart,openFile,pageLevel,pageThermal,pageSignals,pageTimeline,pageParts,pagePrint,pageAlerts,pageCauses,pageJournal,pageAssembly,pageMotion,activityCard,liveProbes,meshRgb,openPartByKey,showPartByKey,pageFilament,filamentTick,filamentQuick,pageCamera,pageShaper,pageHistory,pageMaintenance,printHours,dueTasks,adoptJobs,pagePlates,cameras,camImg,ledscope,relWheel,filamentWheel,filamentStop,filamentBusy} from './next-pages.js';
@@ -50,16 +51,20 @@ function framePhone(){stageShift=0;if(!scene?.cameraState||innerWidth>=innerHeig
 // second card would open a second camera stream (the recorder allows two in total).
 // a : the machine was shown by a poll every 500 ms plus a 400 ms wait, so it appeared up to 0.9 s after it was ready (measured: 25 to 800 ms late). The scene says when it is
 // (stella-geometry-ready), the poll stays for the failure path, and the wait is the 120 ms the reframe needs.
-let sceneShown=false;
+let sceneShown=false,slowNote=null;
+// after 90 s the machine was dropped with "not loaded on this device (the model is over 100 MB)", which was untrue when the
+// load was only slow or had failed, and on Stella (no camera) it left an almost empty screen. A slow load now keeps going with a line that says so;
+// a failed one says it could not be loaded and offers Try again (stageCard).
 function whenLoaded(start=performance.now()){if(document.body.dataset.scene==='off'||sceneShown)return;const renderer=$('nx-scene')?.dataset.renderer;
- if(!scene||renderer==='source-unavailable'||performance.now()-start>90000){window.__stellaNoClassic=renderer==='source-unavailable'||!scene;scene=null;$('nx-scene').hidden=true;document.body.dataset.scene='off';$('nx-loading')?.remove();stageCard();return;}
- if(renderer==='source-cad'){sceneShown=true;reframe();setTimeout(()=>{document.body.dataset.scene='ready';},160);return;}
+ if(!scene||renderer==='source-unavailable'){slowNote?.remove();window.__stellaNoClassic=true;const missing=/not imported|missing from this computer/.test($('nx-scene')?.dataset.error||'');scene=null;$('nx-scene').hidden=true;document.body.dataset.scene='off';$('nx-loading')?.remove();stageCard(missing?'missing':'failed');return;}
+ if(renderer==='source-cad'){slowNote?.remove();slowNote=null;sceneShown=true;reframe();setTimeout(()=>{document.body.dataset.scene='ready';},160);return;}
+ if(!slowNote&&performance.now()-start>90000){slowNote=el('div','nx-stagecard nx-glass');slowNote.append(el('p','nx-note','The 3D printer is still loading. It is a large model; everything else on this page works meanwhile, and the machine appears here when it is ready.'));$('nx-ui').append(slowNote);}
  setTimeout(()=>whenLoaded(start),250);}
 
 // ---------- live data (ported from service.js: get, request, SSE, back-off, jitter buffer) ----------
 const SERVICE_BACKOFF_S=[1,2,5,10],svc={down:false,since:null,fails:0,next:0,link:null};   // service.js:13
 const TICK_DELAY_S=0.45;                                                                   // service.js:320
-let scene=null,lastTick=null,lastFull=performance.now(),tickBusy=false,sse=null,sseOk=false,interpAt=0,lastSceneDraw=0;
+let scene=null,lastTick=null,tickAt=0,lastFull=performance.now(),tickBusy=false,sse=null,sseOk=false,interpAt=0,lastSceneDraw=0;
 const tickBuffer=[],homeMap=homingFrame(),probeStore=new Map();
 async function get(url,signal){let r;try{r=await fetch(url,{cache:'no-store',signal});}catch(e){if(e.name!=='AbortError')serviceLost();throw e;}
  serviceBack();const v=await r.json();if(!r.ok)throw Error(v.error||`Stella Scope answered with an error (${r.status}).`);return v;}
@@ -72,7 +77,7 @@ async function request(ts=state.live?null:state.cursor,step=null){const seq=++st
  catch(e){if(e.name!=='AbortError'&&seq===state.seq){// a busy machine can take more than 5 s to read the history: live, the next tick fills it, so it is no alarm (the owner 2026-10-25: no jargon in the lane)
   if(/time budget/.test(e.message)){if(!state.live)toast('The recording took too long to read just now. Try that moment again.','warn');}else if(!svc.down)toast(e.message,'alarm');render();}}
  finally{if(seq===state.seq)state.busy=false;}}
-function takeTick(r){if(!r||r.schema!=='stella-scope.tick.v1')return;lastTick=r;                        // service.js:298
+function takeTick(r){if(!r||r.schema!=='stella-scope.tick.v1')return;lastTick=r;tickAt=performance.now();                        // service.js:298
  // Probe landings arrive on some ticks and not others, newest first; they are kept here, oldest
  // first and once each, for the live mesh views and the probe marks on the plate.
  for(const q of r.point?.probe_points||[])if([q.x,q.y,q.z,q.ts].every(v=>finite(v)!==null))probeStore.set(q.ts+':'+q.x+':'+q.y,q);
@@ -102,7 +107,9 @@ function serviceLost(){svc.next=performance.now()+SERVICE_BACKOFF_S[Math.min(svc
 function serviceBack(){if(!svc.down)return;svc.down=false;svc.fails=0;svc.next=0;state.link=svc.link;lastFull=0;openSse();render();}
 function openSse(){try{sse=new EventSource('/api/tick/stream');sse.onopen=()=>{sseOk=true;serviceBack();};sse.onmessage=e=>{try{takeTick(JSON.parse(e.data));}catch{}};
  sse.onerror=()=>{sseOk=false;if(!svc.down&&!tickBusy){tickBusy=true;get('/api/tick').catch(()=>{}).finally(()=>{tickBusy=false;});}};}catch{sseOk=false;}}
-setInterval(async()=>{if(document.hidden||tickBusy)return;if(svc.down?performance.now()<svc.next:(!state.live||sseOk))return;tickBusy=true;
+// an open stream that sends nothing (a saved recording has no recorder behind it) still leaves the page to ask; it
+// used to stop asking once the stream opened, and Stella's replay showed NO READING on Heat & fans whenever the stream won that race.
+setInterval(async()=>{if(document.hidden||tickBusy)return;if(svc.down?performance.now()<svc.next:(!state.live||sseOk&&performance.now()-tickAt<2000))return;tickBusy=true;
  try{const r=await get('/api/tick');if(state.live)takeTick(r);}catch{}finally{tickBusy=false;}},250);
 setInterval(()=>{if(document.hidden||state.busy)return;if(svc.down){render();return;}
  if(state.playing&&state.snapshot){const at=Math.min(state.cursor+0.5*state.speed,state.snapshot.last_ts);if(at>=state.snapshot.last_ts)state.playing=false;request(at);}
@@ -353,9 +360,9 @@ function buildInstruments(){
  $('nx-state').addEventListener('click',()=>{const l=link();toast(l.reason||(l.klipper===false?`${plainState(l.label)}. ${caps.brand||'The printer'} is ready.`:`${plainState(l.label)}. Connected, and Klipper is ready.`),l.lock?'alarm':'ok');});
  applyCaps();
 }
-function paintPos(pos){const h=has('home')?state.readings.homed:{x:true,y:true,z:true};const lz=v=>finite(state.readings?.layerZ)??v;   // the layer Z, not the mesh-corrected head (the owner 2026-10-29: an AD5M printed at Z -1.0)
+function paintPos(pos){const off=state.live&&document.body.hasAttribute('data-stale');if(off)pos=null;const h=has('home')?state.readings.homed:{x:true,y:true,z:true};const lz=v=>finite(state.readings?.layerZ)??v,lzOff=v=>off?null:lz(v);   // the layer Z, not the mesh-corrected head (the owner 2026-10-29: an AD5M printed at Z -1.0)
  // (live pass): a PrusaLink printer reports X and Y whenever its head is still, so only a print in motion is the file followed (the server's position_source says the same).
- if(ui.posSrc){const f=(caps.driver==='demo'||(caps.capabilities?.live_xy===false&&state.readings?.job?.state==='printing'))&&has('xy');if(ui.posSrc.hidden===f)ui.posSrc.hidden=!f;}if(ui.retZ){const z=lz(pos?.[2]),t=h.z&&finite(z)!==null?'Z '+z.toFixed(2):'Z —';if(ui.retZ.textContent!==t)ui.retZ.textContent=t;}['X','Y','Z'].forEach((a,i)=>{const v=i===2?lz(pos?.[2]):pos?.[i],w=ui.axes[a];const txt=h[a.toLowerCase()]&&finite(v)!==null&&(a==='Z'||has('xy'))?v.toFixed(1):'—';if(w.lastChild.textContent!==txt)w.lastChild.textContent=txt;w.toggleAttribute('data-homed',h[a.toLowerCase()]);});}
+ if(ui.posSrc){const f=(caps.driver==='demo'||(caps.capabilities?.live_xy===false&&state.readings?.job?.state==='printing'))&&has('xy');if(ui.posSrc.hidden===f)ui.posSrc.hidden=!f;}if(ui.retZ){const z=lzOff(pos?.[2]),t=h.z&&finite(z)!==null?'Z '+z.toFixed(2):'Z —';if(ui.retZ.textContent!==t)ui.retZ.textContent=t;}['X','Y','Z'].forEach((a,i)=>{const v=i===2?lzOff(pos?.[2]):pos?.[i],w=ui.axes[a];const txt=h[a.toLowerCase()]&&finite(v)!==null&&(a==='Z'||has('xy'))?v.toFixed(1):'—';if(w.lastChild.textContent!==txt)w.lastChild.textContent=txt;w.toggleAttribute('data-homed',h[a.toLowerCase()]);});}
 
 // ---------- render: mode, dock, dials, job, chip ----------
 let renderPending=false,lastUi=0;
@@ -404,8 +411,9 @@ function render(){lastUi=performance.now();if(!ui.nozzle)return;const r=state.re
  // folded into the bar the gauges still say the two numbers that matter
  if(ui.mini){const t=(k,x)=>stale||finite(x.temp)===null?'—':Math.round(x.temp)+'°';ui.mini.noz.textContent=t('nozzle',r.nozzle);ui.mini.bed.textContent=t('bed',r.bed);}
  if(stale&&state.sceneStale!==true&&scene?.live){scene.live({});state.sceneStale=true;}else if(!stale)state.sceneStale=false;
- if(!state.live)paintPos([r.position.x,r.position.y,r.position.z]);else if(!lastTick)paintPos(null);
- ui.vel.textContent=r.velocity===null||!has('live_xy')?'—':String(Math.round(r.velocity));
+ // a printer that is off has no position now; the phone's X, Y, Z read the last one as if live
+ if(!state.live)paintPos([r.position.x,r.position.y,r.position.z]);else if(!lastTick||stale)paintPos(null);
+ ui.vel.textContent=stale||r.velocity===null||!has('live_xy')?'—':String(Math.round(r.velocity));
  {const P=ui.px,st=state.mode==='off';P.zo.textContent=st||r.zOffset===null?'—':(r.zOffset>=0?'+':'')+r.zOffset.toFixed(3);
   P.ac.textContent=st||r.maxAccel===null?'—':r.maxAccel>=1000?(r.maxAccel/1000).toFixed(r.maxAccel%1000?1:0)+'k':String(Math.round(r.maxAccel));
   P.mv.textContent=st||r.maxVelocity===null?'—':String(Math.round(r.maxVelocity));
@@ -463,7 +471,8 @@ function paintIdle(jobShown){const host=$('nx-idle'),r=state.readings,show=!jobS
    const it=el(open?'button':'span','nx-idle-item');if(open){it.type='button';it.addEventListener('click',()=>open(it));}it.dataset.k=k;it.title=tt+(open?'. Tap to open.':'');const v=el('b');it.append(icon(ico),v);host.append(it);ui.idle[k]=v;}}
  const off=state.mode==='off',t=v=>off||finite(v)===null?'—':Math.round(v)+'°',pr=state.presets||{};
  ui.idle.noz.textContent=t(r.nozzle.temp);ui.idle.bed.textContent=t(r.bed.temp);
- ui.idle.since.textContent=lastEnd?'Idle '+fmtDuration(Date.now()/1000-lastEnd):'No prints yet';
+ // a printer that is off is not idle (it said "Idle 2 min" for one that went off in the middle of a print)
+ ui.idle.since.textContent=off?'Printer off':lastEnd?'Idle '+fmtDuration(Date.now()/1000-lastEnd):'No prints yet';
  ui.idle.fil.textContent=pr.loaded?.name||'Filament?';ui.idle.sheet.textContent=pr.sheet?.name||'Plate?';}
 // A material just recorded as loaded brings its profile with it: its pressure advance goes to a Klipper printer (the owner 2026-10-26, material profiles).
 // Flow stays a slicer setting (the printer's own flow factor would multiply it a second time), so it is only named.
@@ -867,12 +876,17 @@ function sheetPhone(){openSheet({title:'Phone',icon:'i-link',wide:true,build:bod
   tabs.phones.append(list);}
 }});}
 // Without the 3D model (phones, by default) the stage shows the camera, or offers the model.
-function stageCard(){const c=el('div','nx-stagecard nx-glass');$('nx-ui').append(c);
+// why: 'choice' (this device was set not to load the 3D printer), 'missing' (its model file is not on this computer) or 'failed' (it was asked for and could not be loaded).
+function stageCard(why='choice'){const c=el('div','nx-stagecard nx-glass');$('nx-ui').append(c);
  // 0.6.2 (the owner 2026-10-29): a printer with no CAD model said "the model is over 100 MB" and offered a button that reloaded to the same words. It says there is no model for it yet.
+ // and a model that could not be loaded says so, with Try again; only a device set not to load it is told that.
  const offer=()=>{const mid=(/^\/p\/([a-z0-9-]{1,32})(?:\/|$)/.exec(location.pathname)||[])[1],base=mid?'/api/p/'+mid:'/api';
   fetch(base+'/model',{cache:'no-store'}).then(r=>r.json()).catch(()=>null).then(m=>{const none=!!m&&!m.model&&!m.scene;
-   if(none)c.replaceChildren(el('p','nx-note',`There is no 3D model for ${state.printerName?'the '+state.printerName:'this printer'} yet.`));
-   else c.replaceChildren(el('p','nx-note','The 3D printer is not loaded on this device (the model is over 100 MB).'),button({icon:'i-view',label:'Show the 3D printer',size:'row',title:'Show the 3D printer',does:'Loads the 3D model on this device from now on.',onPress:()=>{try{localStorage.setItem('nx-3d','on');}catch{}location.reload();}}));});};
+   // a printer's name is a name ("Stella"), so no "the" before it; Stella's replay read "for the Stella"
+   if(none)c.replaceChildren(el('p','nx-note',`There is no 3D model for ${state.printerName||'this printer'} yet.`));
+   else if(why==='missing')c.replaceChildren(el('p','nx-note',`The 3D model file for ${state.printerName||'this printer'} is missing from this computer, so the machine is not drawn. Everything else on this page works.`));
+   else if(why==='failed')c.replaceChildren(el('p','nx-note','The 3D printer could not be loaded just now. Everything else on this page works.'),button({icon:'i-view',label:'Try again',size:'row',title:'Load the 3D printer again',does:'Loads the page again, with the 3D printer.',onPress:()=>location.reload()}));
+   else c.replaceChildren(el('p','nx-note','The 3D printer is turned off on this device.'),button({icon:'i-view',label:'Show the 3D printer',size:'row',title:'Show the 3D printer',does:'Loads the 3D model on this device from now on.',onPress:()=>{try{localStorage.setItem('nx-3d','on');}catch{}location.reload();}}));});};
  const tabs=()=>import('./next-models.js').then(m=>m.stageTabs(c,{id:(/^\/p\/([a-z0-9-]{1,32})(?:\/|$)/.exec(location.pathname)||[])[1]||null,noClassic:!!window.__stellaNoClassic})).catch(()=>{});
  // a printer just added is not live yet when its page opens; the catalogue model (which follows it once it answers) still gets its stage.
  if(['off','service','replay'].includes(link().state)){offer();if(link().state==='off')tabs();return;}   // not in a replay (it is not the live position) nor with the service down
@@ -973,7 +987,10 @@ function checkAlerts(){const l=link(),r=state.readings,p=state.snapshot?.point,e
   else add('klipper','Klipper has stopped',l.reason||'Klipper is not ready.',{label:'Firmware restart',go:()=>send('firmware_restart')});}
  // (live finding, 2026-10-19): a paused print says why when the printer says it (a PrusaLink in ATTENTION: check its screen)
  if(r.job.state==='paused'&&r.job.message)add('attn:'+r.job.name,`${state.printerName||'The printer'} paused with a message`,r.job.message,null);
- if(l.state==='off'&&['printing','paused'].includes(state.lastJobState))add('offline-print','The printer stopped answering during a print',l.reason||'The printer does not answer.',null);
+ // a printer that is off may only have a new address; the way out is to look for it (a press, never by itself)
+ const lookFor=caps.driver&&caps.driver!=='demo'&&!replayMode()?{label:'Look for it',go:()=>findAgain({id:(/^\/p\/([a-z0-9-]{1,32})(?:\/|$)/.exec(location.pathname)||[])[1],name:state.printerName},{after:()=>location.reload()})}:null;
+ if(l.state==='off'&&['printing','paused'].includes(state.lastJobState))add('offline-print','The printer stopped answering during a print',l.reason||'The printer does not answer.',lookFor);
+ else if(l.state==='off'&&lookFor)add('printer-off',`${state.printerName||'The printer'} is not answering`,(l.reason||'The printer does not answer.')+' If it is on, it may have a new address on your network.',lookFor);
  if(state.bltouch==='alarm')add('bltouch:'+(state.bltouchWhy||''),'BLTouch in alarm',state.bltouchWhy+' Its light is flashing.',{label:'Show the probe',go:()=>showPartByKey('probe')});
  // Open-load bits at standstill are not a warning (next-core driverFlags; the owner 2026-09-28: a false
  // "stepper_x TMC2209 reports OLB" on a parked printer). The head or the extruder must be moving.
@@ -1021,7 +1038,7 @@ async function goneCard(){await loadSprite();document.body.replaceChildren();con
   button({icon:'i-nav-workspace',label:'Open the farm',kind:'primary',size:'row',title:'Open the farm',does:'Shows every printer in the farm.',onPress:()=>{location.href='/farm';}}));
  document.body.append(c);document.title='Stella Scope';}
 (async()=>{
- if(window.__stellaPrinter&&(await fetch('/api/meta',{cache:'no-store'}).then(r=>r.status).catch(()=>0))===404){await goneCard();return;}
+ if(window.__stellaPrinter&&(await fetch('/api/meta',{cache:'no-store'}).then(r=>r.status).catch(()=>0))===404){await goneCard();window.stellaStarted?.();return;}
  await loadSprite();initTips();applyLayout();addEventListener('resize',applyLayout);setInterval(applyLayout,1000);   // 0.6.3 build: size changes were missed in a busy frame (tablet-port left at 412 wide, dials over the view tools); applyLayout does nothing when the name is right
  buildInstruments();if(gaugesFolded)foldGauges(true,true);
  const noScene=hash.has('noscene')||!show3d();if(noScene){$('nx-scene').hidden=true;document.body.dataset.scene='off';$('nx-loading')?.remove();stageCard();}
@@ -1039,6 +1056,8 @@ async function goneCard(){await loadSprite();document.body.replaceChildren();con
  openSse();requestAnimationFrame(tickFrame);document.addEventListener('stella-geometry-ready',()=>whenLoaded(),{once:true});whenLoaded();loadPresets().then(render);controls(true).then(render);request(state.live?null:state.cursor);
  setInterval(()=>{if(!document.hidden)controls().then(()=>lockControls());},8000);
  render();
+ window.stellaStarted?.();   // the start watch (web/start-watch.js) stands down
  // the first time a printer's page is opened, its walkthrough is shown once (web/next-tour.js); never over a saved recording
- setTimeout(()=>{if(!replayMode())maybeTour('printer');},2500);
+ // the version pop-up (once, and after an update) comes first, the walkthrough after it; a newer version is one quiet line
+ setTimeout(()=>{if(!replayMode()){versionWelcome().then(()=>maybeTour('printer'));versionLine(alertHost());}},2500);
 })();
