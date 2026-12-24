@@ -53,7 +53,7 @@ Open <http://127.0.0.1:7420/>. Prefer a package? Linux users can install the `.d
 
 **Runs a queue.** Add sliced files (`.gcode`, `.bgcode`, `.gcode.3mf`); each is read for the printer, nozzle and material it was sliced for and only goes to a printer that fits. Send files straight from OrcaSlicer or PrusaSlicer with a physical printer of host type OctoPrint. Upload never starts a print by itself.
 
-**Watches for failures.** A local failure watch (Obico's open model, run on your computer) and a plate check before a print. Alerts on the farm floor, and Discord or Slack notices.
+**Checks the plate before a print.** The queue starts nothing until the camera shows an empty plate, or until you say yes yourself. Alerts on the farm floor, and Discord or Slack notices. Spotting a print that is failing is not part of this version: its code is in `eye/`, and it is not in the installers.
 
 **Follows you.** Pair your phone once with a QR code. The Android app reaches Stella Scope directly when it can and through an end-to-end encrypted relay when it cannot.
 
@@ -116,7 +116,7 @@ Stella Scope is a recorder first.
 - **It does not change your printer by watching it.** Recording and replay never write to Klipper, Moonraker, PrusaLink, macros, firmware or any printer setting.
 - **Controls are guarded.** When you run the bare `stella-scope` binary, controls are off unless you set `controls_enabled`, and even then only on a loopback address, never in replay or demo mode. The desktop app turns controls on for you. Every command that changes a printer is shown to you first, with the exact command, and goes out once.
 - **No login of its own.** The web interface has none, so keep it on `127.0.0.1` or behind your own network controls. Never expose it to the internet.
-- **Nothing is sent to 3D3D** except a feedback message you write and choose to send. Stella Scope downloads only what you ask for (3D models, the optional failure-watch model).
+- **Nothing is sent to 3D3D** except a feedback message you write and choose to send. Stella Scope downloads only what you ask for (3D models, and the failure-watch model if you build that part yourself).
 - **Bounded storage.** Retention is bounded (`keep_days`, `max_db_mb`) and the recorder prunes the oldest data first.
 
 Printers have heaters, motors and mains power. You are responsible for supervising your printers and every command you send.
