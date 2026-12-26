@@ -7,7 +7,7 @@ motion profile, the licence class and the source repository of each entry. The t
 ## What the sources hold
 
 3D Print Rig is `github.com/Psych0h3ad/3d-print-rig` (viewer code MIT) plus eight companion repositories that
-hold its CAD. Mirrored on 2026-10-18 to `/media/drive/stella-scope-sources/3d-print-rig-2026-10-18/`
+hold its CAD. Mirrored on 2026-10-18
 (git `--mirror` of every repo, 2.7 GB, and every release asset except the wallpapers, 13 GB). The 90 release
 files the mirror holds were each checked against the SHA-256 GitHub states for them (0 differ); the 64 assets it
 does not hold are the superseded `viewer-vNN` model bundles of 10-01 to 10-07, which the 10-12 mirror did not hold either.

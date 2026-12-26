@@ -1,10 +1,11 @@
 #!/bin/bash
 # a minified copy of web/ for the release build (no comments, no whitespace), then
 #   STELLA_WEB_DIR=$PWD/target/web-min cargo build --release
-# Every other file is copied as it is. ESBUILD names the esbuild binary (default: the 3d3d-site copy).
+# Every other file is copied as it is. ESBUILD names the esbuild binary (default: `esbuild` on the PATH).
 set -eu
 cd "$(dirname "$0")/.."
-ESBUILD=${ESBUILD:-$HOME/3d3d-site/node_modules/.bin/esbuild}
+ESBUILD=${ESBUILD:-esbuild}
+command -v "$ESBUILD" >/dev/null || { echo "esbuild not found: install it, or set ESBUILD to its path" >&2; exit 1; }
 out=target/web-min
 rm -rf "$out"; mkdir -p "$out"; cp -a web/. "$out/"
 n=0

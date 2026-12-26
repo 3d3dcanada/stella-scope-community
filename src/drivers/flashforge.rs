@@ -1,7 +1,7 @@
 //! FlashForge Adventurer 5M, stock firmware 5.1.x.
 //!
-//! Written from the owner's own measurements of his printer (`~/3d3d-printers/ad5m/`: probe.sh, ffsend.py,
-//! RESEARCH.md and a real `/detail` reply captured 2026-08-30 on firmware 5.1.7, serial redacted) and
+//! Written from the owner's own measurements of his printer (a probe script, a
+//! sender and a real `/detail` reply captured 2026-08-30 on firmware 5.1.7, serial redacted) and
 //! the published endpoint list of Parallel-7/flashforge-api-docs (read, not copied). OrcaSlicer's
 //! Flashforge.cpp (AGPL) and ff-5mp-api-ts (licence unstated) were not copied.
 //!

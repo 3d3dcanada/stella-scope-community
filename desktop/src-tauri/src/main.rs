@@ -67,7 +67,7 @@ fn setup_state(app: tauri::AppHandle) -> Result<Value, String> {
 
 /// the first run writes settings that name no printer and starts Stella Scope, whose own
 /// Add a printer takes every brand and searches the network only when asked. The old first run scanned the whole /24
-/// for anything answering on 7125 by itself, which on the owner's network includes a printer bridge that must never be asked.
+/// for anything answering on 7125 by itself, which can include a printer bridge that must never be asked.
 fn first_settings(port: u16, database: &str) -> Value {
     json!({"port":port,"database":database,"controls_enabled":true,"lan_port":port + 2,"remote_link":true,"failure_watch":false})
 }

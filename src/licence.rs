@@ -31,8 +31,7 @@ pub const ASK: &str = "info@3d3d.ca";
 pub const UNLIMITED: u32 = 100_000;
 
 /// The public key licences are checked against (Ed25519, 32 bytes), made by `farm-licence keygen` on
-/// 2026-10-12. Its private half is in `a private key file` on the build machine,
-/// outside the repository. Replacing it means making a new key pair and rebuilding.
+/// 2026-10-12. Its private half is never in the repository. Replacing it means making a new key pair and rebuilding.
 #[cfg(not(feature = "test-licence-key"))]
 pub const PUBLIC_KEY: [u8; 32] = [
     159, 66, 103, 158, 123, 66, 160, 18, 25, 136, 166, 181, 88, 163, 53, 133, 206, 18, 209, 17, 21,
