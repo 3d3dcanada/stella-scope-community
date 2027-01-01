@@ -14,7 +14,7 @@
 
 Stella Scope started as a flight recorder for one Voron 2.4. It records everything the printer reports, so that when a print goes wrong you can rewind to the moment it happened and see what the machine was doing. It grew into the tool we run our own print farm with, and it is now fully open source: **AGPL-3.0, no printer limit, no licence key, no account, no cloud.**
 
-Built by [3D3D](https://3d3d.ca) in New Brunswick, Canada, on and for our own farm: a Voron 2.4 R2 350, a Prusa CORE One L, a FlashForge Adventurer 5M and an Anycubic Kobra X.
+Built by [3D3D](https://3d3d.ca) in New Brunswick, Canada, on and for our own farm: a Voron 2.4 R2 350, a Prusa CORE One L and a FlashForge Adventurer 5M.
 
 ## Try it in two minutes
 
